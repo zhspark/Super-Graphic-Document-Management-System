@@ -4,6 +4,17 @@
 未启动时打开；连接后端后，照片、回忆、故事、行程和 Bot 才能使用。首页
 会在本机缓存最近一次卡片元数据和 API 地址。
 
+## 团队联调从哪里开始
+
+| 我要做什么 | 要准备什么 | 第一步 |
+| --- | --- | --- |
+| 在 Mac 测完整 App | Xcode、Flutter、CocoaPods、iOS 17 或更新设备，以及一个可访问的项目后端 | 按下方「运行 iOS 客户端」启动 App。后端可以由你或队友运行。 |
+| 在 Windows 看剪辑界面 | Edge 或 Chrome | 打开[网页 Demo](video-editor/demo/index.html)，体验剪辑操作。 |
+| 在 Windows 或 Mac 测后端 | Python、MongoDB、项目后端依赖 | 按「运行 API 后端」启动，并检查 `/api/health`。 |
+| 测 AI 剪辑、自动字幕或补镜头 | 已跑通图库和手动剪辑，再按需要准备模型或密钥 | 按[iOS 剪辑联调指南](video-editor/ios/README.md#后端配置)逐项开启。 |
+
+测试视频剪辑分支时，在 VS Code 左下角确认当前是 `feature/video-editor`。联调前确认大家使用同一提交。多人共用一个后端时，由运行后端的队友配置密钥和本地语音模型，其余成员只需在 App 里填写后端地址。
+
 ## 运行 iOS 客户端
 
 需要 macOS、Xcode、CocoaPods 和符合 [Flutter 项目 SDK 约束](mobile/pubspec.yaml) 的 Flutter 环境。Runner 的部署目标为 iOS 17。启动模拟器后，在仓库目录运行：
@@ -49,7 +60,7 @@ test -f .env || cp .env.example .env
 .venv/bin/python main.py
 ```
 
-启动后打开 `http://127.0.0.1:8000/api/health`。iOS 模拟器与后端在同一台 Mac 时，App 可填 `http://127.0.0.1:8000`。真机或另一台电脑访问时，后端在 `.env` 里配置 `MEMOIRS_HOST=0.0.0.0`，App 填实际局域网地址，例如 `http://192.168.1.20:8000`。两台设备应能互相访问，电脑防火墙需允许局域网连接 8000 端口。
+启动后打开 `http://127.0.0.1:8000/api/health`，返回 `{"status":"ok"}` 表示 API 进程可以连接。iOS 模拟器与后端在同一台 Mac 时，App 可填 `http://127.0.0.1:8000`。真机或另一台电脑访问时，后端在 `.env` 里配置 `MEMOIRS_HOST=0.0.0.0`，App 填实际局域网地址，例如 `http://192.168.1.20:8000`。两台设备应能互相访问，电脑防火墙需允许局域网连接 8000 端口。
 
 地图、Bot 和 AI 剪辑使用各自的后端配置。请在本机的 `backend/.env` 填真实密钥，提交给队友的 `.env.example` 只保留占位项。配置改动后重启后端。
 
