@@ -62,7 +62,9 @@ test -f .env || cp .env.example .env
 
 启动后打开 `http://127.0.0.1:8000/api/health`，返回 `{"status":"ok"}` 表示 API 进程可以连接。iOS 模拟器与后端在同一台 Mac 时，App 可填 `http://127.0.0.1:8000`。真机或另一台电脑访问时，后端在 `.env` 里配置 `MEMOIRS_HOST=0.0.0.0`，App 填实际局域网地址，例如 `http://192.168.1.20:8000`。两台设备应能互相访问，电脑防火墙需允许局域网连接 8000 端口。
 
-地图、Bot 和 AI 剪辑使用各自的后端配置。请在本机的 `backend/.env` 填真实密钥，提交给队友的 `.env.example` 只保留占位项。配置改动后重启后端。
+Bot、照片理解、回忆文案和 AI 剪辑共用 DeepSeek 官方的 `DEEPSEEK_API_KEY`。普通 Bot 对话和照片描述使用非思考模式。保存过的照片描述继续复用，新生成的描述使用 DeepSeek。地图和地点查询按需填写 `AMAP_WEB_KEY`，Seedance 补镜头按需填写方舟配置。
+
+把真实密钥放在本机的 `backend/.env`，提交给队友的 [`.env.example`](backend/.env.example) 只保留占位项。已有硅基流动配置的成员可以清理旧的 `SILICONFLOW_API_KEY`，改填 DeepSeek 官方密钥。保存后重启后端，在 App 中分别测试一条 Bot 消息和一张新导入照片。
 
 ## 本地存储
 

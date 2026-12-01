@@ -6,7 +6,7 @@ import '../../services/api_client.dart';
 import '../compo_wave_background.dart';
 import '../chat_ui_state.dart';
 
-/// Bot 会话页，对接后端 /api/ai/chat（SiliconFlow）。
+/// Bot 会话页，对接后端 /api/ai/chat（DeepSeek）。
 class BotChatPage extends StatefulWidget {
   const BotChatPage({super.key, this.personContext});
 

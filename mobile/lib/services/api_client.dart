@@ -607,7 +607,7 @@ class ApiClient {
     return formData;
   }
 
-  /// Bot 对话：请求后端代理 SiliconFlow chat/completions，返回助手回复内容。
+  /// Bot 对话：请求后端的 DeepSeek 对话接口，返回助手回复内容。
   /// [messages] 为历史消息列表，每项含 role（user/assistant）与 content。
   /// [personContext] 可选，当前聚焦的人物名，用于后端增强 prompt。
   Future<BotChatResult> botChat(

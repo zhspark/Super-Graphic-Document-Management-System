@@ -12,7 +12,8 @@ MemoirsCore 原生剪辑器支持图库照片和视频混剪、定时文字、�
 | 素材自动打标签和 AI 一键剪辑 | 一把 DeepSeek API Key，写入 `DEEPSEEK_API_KEY`。两项功能共用。 |
 | AI 剪辑自动字幕 | 在上述 AI 剪辑配置基础上，再安装 `faster-whisper`、下载本地语音模型并填写 `MEMOIRS_ASR_MODEL_PATH`。语音识别无需额外 Key。 |
 | Seedance 生成过渡镜头 | 在上述 AI 剪辑配置基础上，再填写方舟的 `ARK_API_KEY` 和 Seedance 的模型 ID。 |
-| 总项目的 Bot 与原有照片描述、地图与地点查询 | 分别使用硅基流动 `SILICONFLOW_API_KEY` 和高德 `AMAP_WEB_KEY`。只测试视频剪辑时两项可留空。 |
+| 总项目的 Bot、照片描述和回忆文案 | 与 AI 剪辑共用 DeepSeek 官方的 `DEEPSEEK_API_KEY`。 |
+| 地图与地点查询 | 高德 `AMAP_WEB_KEY`。只测试剪辑时可以留空。 |
 
 **语音模型装在后端电脑上。** Mac 跑 App、Windows 跑后端时，用 Windows 上包含 `model.bin` 的路径。后端也跑在 Mac 上时，就用 Mac 的路径。下面的步骤按功能逐项验证。
 
@@ -55,7 +56,7 @@ MemoirsCore 原生剪辑器支持图库照片和视频混剪、定时文字、�
 DEEPSEEK_API_KEY=在本机填入你的密钥
 ```
 
-DeepSeek 负责素材视觉标签和剪辑清单。真实密钥留在本机 `.env` 或部署环境变量中，提交给队友的配置示例只保留空值。
+同一把 DeepSeek Key 用于 Bot、照片理解、回忆文案、素材标签和剪辑清单。真实密钥留在本机 `.env` 或部署环境变量中，提交给队友的配置示例只保留空值。
 
 ### 给自动字幕下载本地模型
 

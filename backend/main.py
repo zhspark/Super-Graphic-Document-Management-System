@@ -17,7 +17,7 @@ if __name__ == "__main__":
 import os
 import sys
 
-# 从 backend 目录下的 .env 加载环境变量（如 SILICONFLOW_API_KEY），不依赖 python-dotenv
+# 从 backend 目录下的 .env 加载环境变量（如 DEEPSEEK_API_KEY），不依赖 python-dotenv
 def _load_dotenv():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.isfile(env_path):
@@ -932,7 +932,7 @@ class PhotoUpdate(BaseModel):
     description: Optional[str] = None
 
 
-# --- AI Chat (SiliconFlow) ---
+# --- DeepSeek 对话与照片理解 ---
 class AIChatMessage(BaseModel):
     role: str  # "user" | "assistant" | "system"
     content: str
@@ -2816,9 +2816,9 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
     if not ids:
         return
 
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        logger.info("Vision pre-process skipped: SILICONFLOW_API_KEY is not set.")
+        logger.info("Vision pre-process skipped: DEEPSEEK_API_KEY is not set.")
         return
 
     try:
@@ -2894,13 +2894,7 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
                         f"Vision pre-process: cache exists but invalid; will regenerate. photo_id={photo.id}, json={sidecar_path}, err={e}"
                     )
 
-            content = abs_path.read_bytes()
-            b64 = base64.b64encode(content).decode("utf-8")
-            mime = (photo.mime_type or "image/jpeg").strip()
-            image_data_url = f"data:{mime};base64,{b64}"
-
-            # _call_siliconflow_vision is blocking (urllib); run in a thread.
-            desc = await asyncio.to_thread(_call_siliconflow_vision, image_data_url, api_key)
+            desc = await asyncio.to_thread(_call_deepseek_vision, abs_path.read_bytes(), api_key)
 
             payload = {
                 "photo_id": photo.id,
@@ -2909,8 +2903,8 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
                 "url": f"/api/photos/{photo.id}/file",
                 "description": desc,
                 "generated_at": datetime.utcnow().isoformat(),
-                "provider": "siliconflow",
-                "model": SILICONFLOW_VISION_MODEL,
+                "provider": "deepseek",
+                "model": DEEPSEEK_MODEL,
             }
             # 原子写入：先写入临时文件，再 replace 为正式 sidecar，避免读到半截 JSON
             tmp_path = sidecar_path.with_suffix(".json.tmp")
@@ -3700,13 +3694,9 @@ async def upload_person_for_enrollment(
         raise HTTPException(status_code=500, detail=f"Failed to upload enrollment images: {e}")
 
 
-# --- SiliconFlow Chat Completions (OpenAI 兼容) ---
-# 文档: https://docs.siliconflow.cn/cn/api-reference/chat-completions/chat-completions
-SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1"
-SILICONFLOW_CHAT_MODEL = "Pro/zai-org/GLM-4.7"
-# 视觉模型，用于多图描述提取（看图）
-# 阿里开源的最新视觉大模型，识别极其精准
-SILICONFLOW_VISION_MODEL = "Qwen/Qwen2-VL-72B-Instruct"
+# Bot 和照片理解共用 DeepSeek 官方模型。请求使用非思考模式控制输出成本。
+DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
+DEEPSEEK_MODEL = "deepseek-flash"
 
 VISION_SYSTEM_PROMPT = "你是一个敏锐的观察者。请详细描述这张照片中的内容、人物状态、环境氛围、天气和光线。仅输出描述文本。"
 
@@ -3720,113 +3710,60 @@ STORY_SYSTEM_PROMPT = """你是一个顶级的内容创作者和散文作家。
 4. 直接输出最终正文，绝对不要包含“这是一篇为您撰写的文章”等废话前后缀。"""
 
 
-def _call_siliconflow_vision(image_data_url: str, api_key: str) -> str:
-    """同步调用 SiliconFlow chat/completions（视觉模型），传入单张图片 Data URL，返回描述文本。"""
-    import urllib.request
-    import urllib.error
-    # OpenAI 兼容格式：content 为数组，包含 image_url + text
-    messages = [
+def _request_deepseek_text(messages: List[Dict], api_key: str, max_tokens: int) -> str:
+    try:
+        response = httpx.post(
+            DEEPSEEK_CHAT_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": DEEPSEEK_MODEL,
+                "messages": messages,
+                "thinking": {"type": "disabled"},
+                "max_tokens": max_tokens,
+            },
+            timeout=60,
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("empty response")
+        return content.strip()
+    except httpx.HTTPStatusError as exc:
+        logger.warning("DeepSeek HTTP status %s", exc.response.status_code)
+        raise HTTPException(502, f"DeepSeek 请求失败（HTTP {exc.response.status_code}）") from exc
+    except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("DeepSeek response unavailable: %s", type(exc).__name__)
+        raise HTTPException(502, "DeepSeek 暂时无法返回有效结果，请稍后重试。") from exc
+
+
+def _call_deepseek_vision(raw: bytes, api_key: str) -> str:
+    """将原图转成限制尺寸的 JPEG，再请求照片描述。"""
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source)
+            image.thumbnail((1600, 1600))
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, "JPEG", quality=85)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "无法读取待分析的图片。") from exc
+    image_url = "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    return _request_deepseek_text([
         {"role": "system", "content": VISION_SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}},
-                {"type": "text", "text": "请描述这张照片。"},
-            ],
-        },
-    ]
-    req_body = json.dumps({
-        "model": SILICONFLOW_VISION_MODEL,
-        "messages": messages,
-        "max_tokens": 1024,
-        "temperature": 0.3,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{SILICONFLOW_BASE_URL}/chat/completions",
-        data=req_body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8") if e.fp else ""
-        logger.error(f"SiliconFlow Vision API HTTPError: {body or str(e)}")
-        raise HTTPException(status_code=500, detail=f"SiliconFlow Vision API 错误: {body or str(e)}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"SiliconFlow Vision 请求失败（如网络错误）: {e}")
-    choices = data.get("choices") or []
-    if not choices:
-        raise HTTPException(status_code=500, detail="SiliconFlow Vision 未返回有效内容。")
-    content = (choices[0].get("message") or {}).get("content") or ""
-    return content.strip()
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": image_url}},
+            {"type": "text", "text": "请描述这张照片。"},
+        ]},
+    ], api_key, 512)
 
 
-def _call_siliconflow_chat(messages: List[Dict], api_key: str) -> str:
-    """同步调用 SiliconFlow chat/completions，返回 assistant 的 content。"""
-    import urllib.request
-    import urllib.error
-    import socket
-    req_body = json.dumps({
-        "model": SILICONFLOW_CHAT_MODEL,
-        "messages": messages,
-        "max_tokens": 2048,
-        "temperature": 0.7,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{SILICONFLOW_BASE_URL}/chat/completions",
-        data=req_body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            raw = resp.read()
-            text = raw.decode("utf-8", errors="replace")
-            try:
-                data = json.loads(text)
-            except json.JSONDecodeError as je:
-                logger.error(
-                    f"SiliconFlow chat JSON decode failed: status={getattr(resp, 'status', None)} body={text}",
-                    exc_info=True,
-                )
-                raise HTTPException(
-                    status_code=502,
-                    detail="SiliconFlow chat 返回非 JSON 响应（详见后端日志）",
-                )
-    except urllib.error.HTTPError as e:
-        body = ""
-        try:
-            body = e.read().decode("utf-8", errors="replace") if getattr(e, "fp", None) else ""
-        except Exception:
-            body = ""
-        logger.error(
-            f"SiliconFlow chat HTTPError: status={getattr(e, 'code', None)}, body={body}",
-            exc_info=True,
-        )
-        raise HTTPException(
-            status_code=502,
-            detail=f"SiliconFlow chat HTTPError: status={getattr(e, 'code', None)}（详见后端日志）",
-        )
-    except (urllib.error.URLError, socket.timeout) as e:
-        logger.error(f"SiliconFlow chat network error: {e}", exc_info=True)
-        raise HTTPException(status_code=502, detail="SiliconFlow chat 网络错误/超时（详见后端日志）")
-    except Exception as e:
-        logger.error(f"SiliconFlow chat unexpected error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="SiliconFlow chat 调用异常（详见后端日志）")
-    choices = data.get("choices") or []
-    if not choices:
-        logger.error(f"SiliconFlow returned no choices. raw={json.dumps(data, ensure_ascii=False)[:2000]}")
-        raise HTTPException(status_code=502, detail="SiliconFlow returned no choices（详见后端日志）")
-    content = (choices[0].get("message") or {}).get("content") or ""
-    return content
+def _call_deepseek_chat(messages: List[Dict], api_key: str) -> str:
+    return _request_deepseek_text(messages, api_key, 2048)
 
 
 def _looks_like_photo_search(text: str) -> bool:
@@ -4008,7 +3945,7 @@ async def _ai_smart_search_photos(
 
         user_content = "用户请求：\n" + q + "\n\n候选图片：\n" + "\n".join(lines)
         raw = await asyncio.to_thread(
-            _call_siliconflow_chat,
+            _call_deepseek_chat,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
@@ -4072,14 +4009,14 @@ async def _ai_smart_search_photos(
 @app.post("/api/ai/chat")
 async def ai_chat(request: AIChatRequest) -> AIChatResponse:
     """
-    代理到 SiliconFlow 的 chat/completions，用于 AI 助手对话。
-    需要环境变量 SILICONFLOW_API_KEY。
+    通过 DeepSeek 官方接口生成 AI 助手回复。
+    需要环境变量 DEEPSEEK_API_KEY。
     """
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=503,
-            detail="SILICONFLOW_API_KEY is not set. Please set it in the environment or backend config.",
+            detail="DEEPSEEK_API_KEY is not set. Please set it in the environment or backend config.",
         )
     messages = [{"role": m.role, "content": m.content} for m in request.messages]
 
@@ -4125,7 +4062,7 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
             {"role": "system", "content": "你是 MemoirsCore 照片整理应用的 AI 助手，可以帮用户找照片、生成描述、给出整理建议。请简洁友好地回答。"},
         ] + messages
     try:
-        content = await asyncio.to_thread(_call_siliconflow_chat, messages, api_key)
+        content = await asyncio.to_thread(_call_deepseek_chat, messages, api_key)
     except HTTPException:
         raise
     return AIChatResponse(content=content)
@@ -4144,11 +4081,11 @@ async def generate_story(
     返回 JSON: {"generated_text": "..."}。
     异常时返回 500 及清晰错误信息（如无 API key、网络错误）。
     """
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="SILICONFLOW_API_KEY 未设置，请在环境变量或后端配置中设置。",
+            detail="DEEPSEEK_API_KEY 未设置，请在环境变量或后端配置中设置。",
         )
 
     vision_context = ""
@@ -4164,11 +4101,8 @@ async def generate_story(
                 raw = await upload.read()
                 if not raw:
                     continue
-                mime_type = upload.content_type or "image/jpeg"
-                b64_data = base64.b64encode(raw).decode("utf-8")
-                image_payload = f"data:{mime_type};base64,{b64_data}"
                 try:
-                    desc = await asyncio.to_thread(_call_siliconflow_vision, image_payload, api_key)
+                    desc = await asyncio.to_thread(_call_deepseek_vision, raw, api_key)
                 except HTTPException as he:
                     logger.error(f"Vision API 调用失败（上传图片）: {he.detail}")
                     continue
@@ -4249,12 +4183,8 @@ async def generate_story(
                     raw = image_path.read_bytes()
                     if not raw:
                         continue
-                    mime_type = photo.mime_type or "image/jpeg"
-                    b64_data = base64.b64encode(raw).decode("utf-8")
-                    image_payload = f"data:{mime_type};base64,{b64_data}"
-                    
                     try:
-                        desc = await asyncio.to_thread(_call_siliconflow_vision, image_payload, api_key)
+                        desc = await asyncio.to_thread(_call_deepseek_vision, raw, api_key)
                     except HTTPException as he:
                         logger.error(f"Vision API 调用失败（已有图片 ID={photo.id}）: {he.detail}")
                         continue
@@ -4293,7 +4223,7 @@ async def generate_story(
             {"role": "user", "content": user_message},
         ]
         try:
-            content = await asyncio.to_thread(_call_siliconflow_chat, messages, api_key)
+            content = await asyncio.to_thread(_call_deepseek_chat, messages, api_key)
         except HTTPException as he:
             logger.error(
                 f"generate_story failed during chat: status={he.status_code} detail={he.detail}",
