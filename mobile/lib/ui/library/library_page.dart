@@ -8,6 +8,7 @@ import '../../services/api_client.dart';
 import '../compo_wave_background.dart';
 import 'all_photos_view.dart';
 import 'library_sort_mode.dart';
+import '../video_preview_page.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -100,9 +101,9 @@ class _LibraryPageState extends State<LibraryPage> {
       final dupCount = duplicates.length;
 
       if (dupCount == 0) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已添加 $addedCount 张照片')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已添加 $addedCount 张照片')));
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -116,9 +117,9 @@ class _LibraryPageState extends State<LibraryPage> {
       if (navigator.canPop()) {
         navigator.pop();
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('上传失败：$e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('上传失败：$e')));
     } finally {
       if (mounted) {
         setState(() {
@@ -132,7 +133,7 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget build(BuildContext context) {
     final tabIndicator = Theme.of(context).colorScheme.primary;
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         extendBody: true,
@@ -152,6 +153,7 @@ class _LibraryPageState extends State<LibraryPage> {
               Tab(text: '时间'),
               Tab(text: '地点'),
               Tab(text: '人物'),
+              Tab(text: '视频'),
             ],
           ),
         ),
@@ -173,6 +175,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 sortMode: LibrarySortMode.people,
                 onSelectionModeChanged: _handleSelectionModeChanged,
               ),
+              _SharedVideoGallery(refreshTick: _refreshTick),
             ],
           ),
         ),
@@ -193,3 +196,109 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
+class _SharedVideoGallery extends StatefulWidget {
+  const _SharedVideoGallery({required this.refreshTick});
+  final int refreshTick;
+  @override
+  State<_SharedVideoGallery> createState() => _SharedVideoGalleryState();
+}
+
+class _SharedVideoGalleryState extends State<_SharedVideoGallery> {
+  List<dynamic> _videos = [];
+  bool _loading = true;
+  int? _deletingVideoId;
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SharedVideoGallery old) {
+    super.didUpdateWidget(old);
+    if (old.refreshTick != widget.refreshTick) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final v = await context.read<ApiClient>().listVideos();
+      if (mounted) setState(() => _videos = v);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _deleteVideo(int id, String filename) async {
+    final confirmed =
+        await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('删除视频'),
+            content: Text('确定从图库中删除“$filename”吗？此操作不可恢复。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton.tonal(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('删除'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed || !mounted) return;
+
+    setState(() => _deletingVideoId = id);
+    try {
+      await context.read<ApiClient>().delete('/api/videos/$id');
+      if (!mounted) return;
+      setState(() => _videos.removeWhere((video) => video.id == id));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('视频已删除')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('删除视频失败：$error')));
+    } finally {
+      if (mounted) setState(() => _deletingVideoId = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_videos.isEmpty)
+      return const Center(child: Text('图库还没有视频。请到剪辑页导入视频素材。'));
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 100),
+      itemCount: _videos.length,
+      itemBuilder: (c, i) {
+        final v = _videos[i];
+        return ListTile(
+          leading: const Icon(Icons.movie_outlined),
+          title: Text(v.filename),
+          subtitle: Text(v.durationLabel),
+          trailing: _deletingVideoId == v.id
+              ? const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : IconButton(
+                  tooltip: '删除视频',
+                  onPressed: () => _deleteVideo(v.id, v.filename),
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+          onTap: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => VideoPreviewPage(video: v))),
+        );
+      },
+    );
+  }
+}

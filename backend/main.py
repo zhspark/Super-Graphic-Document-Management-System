@@ -17,7 +17,7 @@ if __name__ == "__main__":
 import os
 import sys
 
-# 从 backend 目录下的 .env 加载环境变量（如 SILICONFLOW_API_KEY），不依赖 python-dotenv
+# 从 backend 目录下的 .env 加载环境变量（如 DEEPSEEK_API_KEY），不依赖 python-dotenv
 def _load_dotenv():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.isfile(env_path):
@@ -26,14 +26,13 @@ def _load_dotenv():
         with open(env_path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if not line or line.startswith("#"):
+                if not line or line.startswith("#") or "=" not in line:
                     continue
-                if "=" in line:
-                    k, _, v = line.partition("=")
-                    k = k.strip()
-                    v = v.strip().strip('"').strip("'")
-                    if k and k not in os.environ:
-                        os.environ[k] = v
+                k, _, v = line.partition("=")
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
     except Exception:
         pass
 
@@ -52,6 +51,7 @@ USE_SQLITE = False
 MONGODB_ONLY_READS = True
 import hashlib
 import json
+import re
 import subprocess
 import shutil
 import pickle
@@ -732,8 +732,10 @@ async def admin_backfill_face_people(
 # --- CORS Middleware ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Allow all origins for local development with Tauri
-    allow_credentials=True,
+    allow_origins=[],
+    allow_origin_regex=r"^(?:https?://(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d+)?|tauri://localhost|https?://tauri\.localhost|capacitor://localhost)$",
+    allow_credentials=False,
+    allow_private_network=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -864,7 +866,7 @@ class PhotoUpdate(BaseModel):
     description: Optional[str] = None
 
 
-# --- AI Chat (SiliconFlow) ---
+# --- AI Chat (DeepSeek) ---
 class AIChatMessage(BaseModel):
     role: str  # "user" | "assistant" | "system"
     content: str
@@ -873,6 +875,7 @@ class AIChatMessage(BaseModel):
 class AIChatRequest(BaseModel):
     messages: List[AIChatMessage]
     person_context: Optional[str] = None  # 可选：当前对话聚焦的人物名，用于增强 prompt
+    photo_ids: List[int] = []
 
 
 class SmartSearchPhoto(BaseModel):
@@ -2743,9 +2746,9 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
     if not ids:
         return
 
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        logger.info("Vision pre-process skipped: SILICONFLOW_API_KEY is not set.")
+        logger.info("Vision pre-process skipped: DEEPSEEK_API_KEY is not set.")
         return
 
     try:
@@ -2826,8 +2829,8 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
             mime = (photo.mime_type or "image/jpeg").strip()
             image_data_url = f"data:{mime};base64,{b64}"
 
-            # _call_siliconflow_vision is blocking (urllib); run in a thread.
-            desc = await asyncio.to_thread(_call_siliconflow_vision, image_data_url, api_key)
+            # _call_deepseek_vision is blocking (urllib); run in a thread.
+            desc = await asyncio.to_thread(_call_deepseek_vision, image_data_url, api_key)
 
             payload = {
                 "photo_id": photo.id,
@@ -2836,8 +2839,8 @@ async def pre_process_vision_descriptions(photo_ids: List[int]) -> None:
                 "url": f"/api/photos/{photo.id}/file",
                 "description": desc,
                 "generated_at": datetime.utcnow().isoformat(),
-                "provider": "siliconflow",
-                "model": SILICONFLOW_VISION_MODEL,
+                "provider": "deepseek",
+                "model": DEEPSEEK_VISION_MODEL,
             }
             # 原子写入：先写入临时文件，再 replace 为正式 sidecar，避免读到半截 JSON
             tmp_path = sidecar_path.with_suffix(".json.tmp")
@@ -3627,13 +3630,17 @@ async def upload_person_for_enrollment(
         raise HTTPException(status_code=500, detail=f"Failed to upload enrollment images: {e}")
 
 
-# --- SiliconFlow Chat Completions (OpenAI 兼容) ---
-# 文档: https://docs.siliconflow.cn/cn/api-reference/chat-completions/chat-completions
-SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1"
-SILICONFLOW_CHAT_MODEL = "Pro/zai-org/GLM-4.7"
+# --- DeepSeek Chat Completions (OpenAI 兼容) ---
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+if DEEPSEEK_BASE_URL.endswith("/v1"):
+    DEEPSEEK_BASE_URL = DEEPSEEK_BASE_URL[:-3]
+DEEPSEEK_CHAT_MODEL = os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-flash").strip()
+# Keep older local .env files working without requiring the user to edit the key/config.
+if DEEPSEEK_CHAT_MODEL in {"deepseek-chat", "deepseek-reasoner"}:
+    DEEPSEEK_CHAT_MODEL = "deepseek-flash"
 # 视觉模型，用于多图描述提取（看图）
 # 阿里开源的最新视觉大模型，识别极其精准
-SILICONFLOW_VISION_MODEL = "Qwen/Qwen2-VL-72B-Instruct"
+DEEPSEEK_VISION_MODEL = os.getenv("DEEPSEEK_VISION_MODEL", "deepseek-flash")
 
 VISION_SYSTEM_PROMPT = "你是一个敏锐的观察者。请详细描述这张照片中的内容、人物状态、环境氛围、天气和光线。仅输出描述文本。"
 
@@ -3647,29 +3654,50 @@ STORY_SYSTEM_PROMPT = """你是一个顶级的内容创作者和散文作家。
 4. 直接输出最终正文，绝对不要包含“这是一篇为您撰写的文章”等废话前后缀。"""
 
 
-def _call_siliconflow_vision(image_data_url: str, api_key: str) -> str:
-    """同步调用 SiliconFlow chat/completions（视觉模型），传入单张图片 Data URL，返回描述文本。"""
+def _call_deepseek_vision(
+    image_data_url: str,
+    api_key: str,
+    prompt: str = "请描述这张照片。",
+    system_prompt: str = VISION_SYSTEM_PROMPT,
+) -> str:
+    """同步调用 DeepSeek chat/completions（视觉模型），传入单张图片 Data URL，返回描述文本。"""
     import urllib.request
     import urllib.error
-    # OpenAI 兼容格式：content 为数组，包含 image_url + text
+    # DeepSeek Flash defaults to thinking mode. Vision and short copy tasks need
+    # the final text directly; disabling thinking avoids empty content when a
+    # caller expects a concise caption/description.
+    if image_data_url.startswith("data:"):
+        try:
+            header, encoded = image_data_url.split(",", 1)
+            mime = header[5:].split(";", 1)[0].lower()
+            image_bytes = base64.b64decode(encoded)
+            image_data_url = _normalize_vision_image(image_bytes, mime)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"无法读取或转换照片格式：{exc}") from exc
+
+    # OpenAI 兼容格式：content 为数组，包含 image_url + text。
     messages = [
-        {"role": "system", "content": VISION_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {
             "role": "user",
             "content": [
                 {"type": "image_url", "image_url": {"url": image_data_url, "detail": "high"}},
-                {"type": "text", "text": "请描述这张照片。"},
+                {"type": "text", "text": prompt},
             ],
         },
     ]
+
     req_body = json.dumps({
-        "model": SILICONFLOW_VISION_MODEL,
+        "model": DEEPSEEK_VISION_MODEL,
         "messages": messages,
         "max_tokens": 1024,
         "temperature": 0.3,
+        "thinking": {"type": "disabled"},
     }).encode("utf-8")
     req = urllib.request.Request(
-        f"{SILICONFLOW_BASE_URL}/chat/completions",
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
         data=req_body,
         headers={
             "Content-Type": "application/json",
@@ -3682,30 +3710,46 @@ def _call_siliconflow_vision(image_data_url: str, api_key: str) -> str:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8") if e.fp else ""
-        logger.error(f"SiliconFlow Vision API HTTPError: {body or str(e)}")
-        raise HTTPException(status_code=500, detail=f"SiliconFlow Vision API 错误: {body or str(e)}")
+        logger.error(f"DeepSeek Vision API HTTPError: {body or str(e)}")
+        raise HTTPException(status_code=500, detail=f"DeepSeek Vision API 错误: {body or str(e)}")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"SiliconFlow Vision 请求失败（如网络错误）: {e}")
+        raise HTTPException(status_code=500, detail=f"DeepSeek Vision 请求失败（如网络错误）: {e}")
     choices = data.get("choices") or []
     if not choices:
-        raise HTTPException(status_code=500, detail="SiliconFlow Vision 未返回有效内容。")
-    content = (choices[0].get("message") or {}).get("content") or ""
-    return content.strip()
+        raise HTTPException(status_code=500, detail="DeepSeek Vision 未返回有效内容。")
+    message = choices[0].get("message") or {}
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        )
+    content = str(content).strip()
+    if not content:
+        raise HTTPException(status_code=502, detail="DeepSeek 视觉模型返回了空描述。")
+    return content
 
 
-def _call_siliconflow_chat(messages: List[Dict], api_key: str) -> str:
-    """同步调用 SiliconFlow chat/completions，返回 assistant 的 content。"""
+def _call_deepseek_chat(
+    messages: List[Dict],
+    api_key: str,
+    response_format: Optional[Dict[str, str]] = None,
+) -> str:
+    """同步调用 DeepSeek chat/completions，返回 assistant 的 content。"""
     import urllib.request
     import urllib.error
     import socket
-    req_body = json.dumps({
-        "model": SILICONFLOW_CHAT_MODEL,
+    request_body: Dict[str, Any] = {
+        "model": DEEPSEEK_CHAT_MODEL,
         "messages": messages,
         "max_tokens": 2048,
         "temperature": 0.7,
-    }).encode("utf-8")
+        "thinking": {"type": "disabled"},
+    }
+    if response_format:
+        request_body["response_format"] = response_format
+    req_body = json.dumps(request_body).encode("utf-8")
     req = urllib.request.Request(
-        f"{SILICONFLOW_BASE_URL}/chat/completions",
+        f"{DEEPSEEK_BASE_URL}/chat/completions",
         data=req_body,
         headers={
             "Content-Type": "application/json",
@@ -3721,12 +3765,12 @@ def _call_siliconflow_chat(messages: List[Dict], api_key: str) -> str:
                 data = json.loads(text)
             except json.JSONDecodeError as je:
                 logger.error(
-                    f"SiliconFlow chat JSON decode failed: status={getattr(resp, 'status', None)} body={text}",
+                    f"DeepSeek chat JSON decode failed: status={getattr(resp, 'status', None)} body={text}",
                     exc_info=True,
                 )
                 raise HTTPException(
                     status_code=502,
-                    detail="SiliconFlow chat 返回非 JSON 响应（详见后端日志）",
+                    detail="DeepSeek chat 返回非 JSON 响应（详见后端日志）",
                 )
     except urllib.error.HTTPError as e:
         body = ""
@@ -3735,25 +3779,123 @@ def _call_siliconflow_chat(messages: List[Dict], api_key: str) -> str:
         except Exception:
             body = ""
         logger.error(
-            f"SiliconFlow chat HTTPError: status={getattr(e, 'code', None)}, body={body}",
+            f"DeepSeek chat HTTPError: status={getattr(e, 'code', None)}, body={body}",
             exc_info=True,
         )
         raise HTTPException(
             status_code=502,
-            detail=f"SiliconFlow chat HTTPError: status={getattr(e, 'code', None)}（详见后端日志）",
+            detail=f"DeepSeek chat HTTPError: status={getattr(e, 'code', None)}（详见后端日志）",
         )
+    except HTTPException:
+        raise
     except (urllib.error.URLError, socket.timeout) as e:
-        logger.error(f"SiliconFlow chat network error: {e}", exc_info=True)
-        raise HTTPException(status_code=502, detail="SiliconFlow chat 网络错误/超时（详见后端日志）")
+        logger.error(f"DeepSeek chat network error: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail="DeepSeek chat 网络错误/超时（详见后端日志）")
     except Exception as e:
-        logger.error(f"SiliconFlow chat unexpected error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="SiliconFlow chat 调用异常（详见后端日志）")
+        logger.error(f"DeepSeek chat unexpected error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="DeepSeek chat 调用异常（详见后端日志）")
     choices = data.get("choices") or []
     if not choices:
-        logger.error(f"SiliconFlow returned no choices. raw={json.dumps(data, ensure_ascii=False)[:2000]}")
-        raise HTTPException(status_code=502, detail="SiliconFlow returned no choices（详见后端日志）")
-    content = (choices[0].get("message") or {}).get("content") or ""
+        logger.error(f"DeepSeek returned no choices. raw={json.dumps(data, ensure_ascii=False)[:2000]}")
+        raise HTTPException(status_code=502, detail="DeepSeek returned no choices（详见后端日志）")
+    message = choices[0].get("message") or {}
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        )
+    content = str(content).strip()
+    if not content:
+        finish_reason = choices[0].get("finish_reason") or "unknown"
+        logger.error("DeepSeek returned empty content; finish_reason=%s", finish_reason)
+        raise HTTPException(
+            status_code=502,
+            detail=f"DeepSeek 没有生成文案（结束原因：{finish_reason}），请重试。",
+        )
     return content
+
+
+def _normalize_vision_image(image_bytes: bytes, mime_type: str) -> str:
+    """Resize/normalize images to a compact format supported by DeepSeek Vision."""
+    from io import BytesIO
+
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(BytesIO(image_bytes)) as opened:
+            image = ImageOps.exif_transpose(opened).convert("RGB")
+            resampling = getattr(Image, "Resampling", Image)
+            image.thumbnail((2048, 2048), resampling.LANCZOS)
+            encoded = BytesIO()
+            image.save(encoded, format="JPEG", quality=86, optimize=True)
+            return "data:image/jpeg;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
+    except Exception as exc:
+        supported = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+        if mime_type.lower() not in supported:
+            raise HTTPException(
+                status_code=422,
+                detail=f"照片格式 {mime_type or '未知'} 无法读取，请转换为 JPG 或 PNG。",
+            ) from exc
+        if len(image_bytes) > 30 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="照片超过 AI 识图大小限制。") from exc
+        return f"data:{mime_type};base64," + base64.b64encode(image_bytes).decode("ascii")
+
+
+async def _ensure_photo_description(photo_id: int, doc: Dict[str, Any], api_key: str) -> str:
+    """Return a cached photo description or generate and persist one with DeepSeek Vision."""
+    description = str(doc.get("img_description") or doc.get("description") or "").strip()
+    if description:
+        return description
+    relative_path = str(doc.get("relative_path") or "").strip()
+    if not relative_path:
+        raise HTTPException(
+            status_code=404,
+            detail=f"照片 {photo_id} 不在图库索引中，请重新上传照片后再试。",
+        )
+    image_path = _build_photo_path(relative_path)
+    if not image_path.is_file():
+        raise HTTPException(status_code=404, detail=f"照片 {photo_id} 的原文件不存在。")
+    raw_image = await asyncio.to_thread(image_path.read_bytes)
+    mime_type = str(doc.get("mime_type") or "image/jpeg")
+    image_url = _normalize_vision_image(raw_image, mime_type)
+    description = await asyncio.to_thread(
+        _call_deepseek_vision,
+        image_url,
+        api_key,
+        "请准确描述照片中可见的场景、物品、人物动作和氛围，细节不清时不要猜测。只输出一至两句客观中文描述。",
+    )
+    await asyncio.to_thread(
+        patch_enhanced,
+        img_id=photo_id,
+        base_photo={
+            "filename": doc.get("filename") or image_path.name,
+            "relative_path": relative_path,
+            "mime_type": mime_type,
+            "filesize": doc.get("filesize") or len(raw_image),
+            "created_at": doc.get("created_at") or datetime.utcnow(),
+            "updated_at": doc.get("updated_at") or datetime.utcnow(),
+            "description": None,
+        },
+        patch={"description": description},
+    )
+    sidecar = {
+        "photo_id": photo_id,
+        "filename": doc.get("filename") or image_path.name,
+        "relative_path": relative_path,
+        "url": f"/api/photos/{photo_id}/file",
+        "description": description,
+        "generated_at": datetime.utcnow().isoformat(),
+        "provider": "deepseek",
+        "model": DEEPSEEK_VISION_MODEL,
+    }
+    sidecar_path = image_path.with_suffix(".json")
+    temp_path = sidecar_path.with_suffix(".json.tmp")
+    await asyncio.to_thread(
+        temp_path.write_text,
+        json.dumps(sidecar, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    await asyncio.to_thread(os.replace, temp_path, sidecar_path)
+    return description
 
 
 def _looks_like_photo_search(text: str) -> bool:
@@ -3935,7 +4077,7 @@ async def _ai_smart_search_photos(
 
         user_content = "用户请求：\n" + q + "\n\n候选图片：\n" + "\n".join(lines)
         raw = await asyncio.to_thread(
-            _call_siliconflow_chat,
+            _call_deepseek_chat,
             [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
@@ -3999,14 +4141,14 @@ async def _ai_smart_search_photos(
 @app.post("/api/ai/chat")
 async def ai_chat(request: AIChatRequest) -> AIChatResponse:
     """
-    代理到 SiliconFlow 的 chat/completions，用于 AI 助手对话。
-    需要环境变量 SILICONFLOW_API_KEY。
+    代理到 DeepSeek 的 chat/completions，用于 AI 助手对话。
+    需要环境变量 DEEPSEEK_API_KEY。
     """
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=503,
-            detail="SILICONFLOW_API_KEY is not set. Please set it in the environment or backend config.",
+            detail="DEEPSEEK_API_KEY is not set. Please set it in the environment or backend config.",
         )
     messages = [{"role": m.role, "content": m.content} for m in request.messages]
 
@@ -4015,7 +4157,48 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
         if (m.role or "").lower() == "user":
             latest_user_text = m.content or ""
             break
-    if _looks_like_photo_search(latest_user_text):
+    if request.photo_ids:
+        photo_ids = list(dict.fromkeys(int(pid) for pid in request.photo_ids if int(pid) > 0))
+        if re.search(r"剪辑|剪成|视频|混剪|自动剪", latest_user_text):
+            try:
+                source = await memoir_videos_from_photos({"photo_ids": photo_ids, "duration": 3})
+                videos = source.get("added", [])
+                rendered = await memoir_video_render_project({"clips": [
+                    {"video_id": int(v["id"]), "start": 0, "end": float(v.get("duration", 3))}
+                    for v in videos
+                ]})
+                return AIChatResponse(content=f"拾光已按你的要求把 {len(photo_ids)} 张照片剪成视频，并保存到图库：{rendered['filename']}。你还可以继续告诉我想调整的风格或时长。")
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.exception("Auto edit failed")
+                raise HTTPException(status_code=502, detail=f"自动剪辑失败：{exc}") from exc
+        effect_match = next((
+            (key, label) for pattern, key, label in [
+                (r"黑白|灰度", "black_white", "黑白"),
+                (r"复古|怀旧|胶片", "retro", "复古胶片"),
+                (r"提亮|变亮|亮一点|曝光", "bright", "提亮"),
+                (r"暖色|暖一点|温暖", "warm", "暖色"),
+                (r"冷色|冷一点", "cool", "冷色"),
+                (r"锐化|清晰|清楚一点", "sharpen", "锐化"),
+            ] if re.search(pattern, latest_user_text)
+        ), None)
+        if effect_match:
+            effect, label = effect_match
+            effected = await _memoir_apply_photo_effects(photo_ids, effect)
+            photos = [SmartSearchPhoto(id=p["id"], url=p["url"]) for p in effected]
+            return AIChatResponse(
+                content=f"已为你生成 {len(photos)} 张{label}效果照片，并保存到图库。原照片保持不变。",
+                photos=photos,
+            )
+        docs = await asyncio.to_thread(get_enhanced_docs, photo_ids)
+        descriptions = []
+        for pid in photo_ids:
+            doc = docs.get(str(pid), {}) if isinstance(docs, dict) else {}
+            description = await _ensure_photo_description(pid, doc, api_key)
+            descriptions.append(f"照片 {pid}: {description}")
+        messages.insert(0, {"role": "system", "content": "你是拾光照片创作助手。结合用户上传照片的视觉描述回答；用户要求做可实现的效果时给出明确建议，不声称已经修改图片。照片事实：" + "\n".join(descriptions)})
+    if not request.photo_ids and _looks_like_photo_search(latest_user_text):
         try:
             photos = await _ai_smart_search_photos(
                 user_query=latest_user_text,
@@ -4044,15 +4227,22 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
 
     if request.person_context:
         system_content = (
-            f"你是 MemoirsCore 照片整理应用的 AI 助手。当前用户正在询问关于「{request.person_context}」这位人物的照片或相关需求，请结合照片整理、人脸识别等场景友好回答。"
+            f"你是拾光照片创作助手。当前用户正在询问关于「{request.person_context}」这位人物的照片或相关需求，请结合照片整理、人脸识别等场景友好回答。"
         )
-        messages = [{"role": "system", "content": system_content}] + messages
     else:
-        messages = [
-            {"role": "system", "content": "你是 MemoirsCore 照片整理应用的 AI 助手，可以帮用户找照片、生成描述、给出整理建议。请简洁友好地回答。"},
-        ] + messages
+        system_content = "你是拾光照片创作助手，可以帮用户找照片、生成描述、给出整理建议。请简洁友好地回答。"
+    photo_context = "\n".join(
+        str(message.get("content", ""))
+        for message in messages
+        if message.get("role") == "system"
+    )
+    if photo_context:
+        system_content += "\n" + photo_context
+    messages = [{"role": "system", "content": system_content}] + [
+        message for message in messages if message.get("role") != "system"
+    ]
     try:
-        content = await asyncio.to_thread(_call_siliconflow_chat, messages, api_key)
+        content = await asyncio.to_thread(_call_deepseek_chat, messages, api_key)
     except HTTPException:
         raise
     return AIChatResponse(content=content)
@@ -4071,11 +4261,11 @@ async def generate_story(
     返回 JSON: {"generated_text": "..."}。
     异常时返回 500 及清晰错误信息（如无 API key、网络错误）。
     """
-    api_key = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="SILICONFLOW_API_KEY 未设置，请在环境变量或后端配置中设置。",
+            detail="DEEPSEEK_API_KEY 未设置，请在环境变量或后端配置中设置。",
         )
 
     vision_context = ""
@@ -4095,10 +4285,10 @@ async def generate_story(
                 b64_data = base64.b64encode(raw).decode("utf-8")
                 image_payload = f"data:{mime_type};base64,{b64_data}"
                 try:
-                    desc = await asyncio.to_thread(_call_siliconflow_vision, image_payload, api_key)
+                    desc = await asyncio.to_thread(_call_deepseek_vision, image_payload, api_key)
                 except HTTPException as he:
                     logger.error(f"Vision API 调用失败（上传图片）: {he.detail}")
-                    continue
+                    raise HTTPException(status_code=502, detail=f"照片识别失败：{he.detail}") from he
 
                 filename = upload.filename or "upload"
                 parts.append(f"【图】{desc}")
@@ -4181,10 +4371,10 @@ async def generate_story(
                     image_payload = f"data:{mime_type};base64,{b64_data}"
                     
                     try:
-                        desc = await asyncio.to_thread(_call_siliconflow_vision, image_payload, api_key)
+                        desc = await asyncio.to_thread(_call_deepseek_vision, image_payload, api_key)
                     except HTTPException as he:
                         logger.error(f"Vision API 调用失败（已有图片 ID={photo.id}）: {he.detail}")
-                        continue
+                        raise HTTPException(status_code=502, detail=f"照片 {photo.id} 识别失败：{he.detail}") from he
 
                     parts.append(f"【图】{desc}")
 
@@ -4220,7 +4410,7 @@ async def generate_story(
             {"role": "user", "content": user_message},
         ]
         try:
-            content = await asyncio.to_thread(_call_siliconflow_chat, messages, api_key)
+            content = await asyncio.to_thread(_call_deepseek_chat, messages, api_key)
         except HTTPException as he:
             logger.error(
                 f"generate_story failed during chat: status={he.status_code} detail={he.detail}",
@@ -4666,12 +4856,785 @@ async def shutdown_server():
 
 # --- Static File Serving ---
 # This should point to the build output of your frontend
-if os.path.exists(FRONTEND_DIR):
-    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="static")
-
 # ==============================================================================
 #  Main Execution Block
 # ==============================================================================
+BOOKS_FILE = APP_DATA_DIR / "memory_books.json"
+VIDEOS_DIR = APP_DATA_DIR / "Videos"
+VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
+AUDIO_DIR = APP_DATA_DIR / "EditorAudio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+
+def _load_editor_audio_assets():
+    try:
+        return json.loads((APP_DATA_DIR / "editor_audio.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+@app.post("/api/editor/audio")
+async def memoir_editor_audio_upload(file: UploadFile = File(...)):
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="音频文件为空")
+    if len(content) > 100 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="音频文件超过 100MB")
+    rows = _load_editor_audio_assets()
+    asset_id = max([int(row.get("id", 0)) for row in rows] + [0]) + 1
+    suffix = Path(file.filename or "audio.m4a").suffix or ".m4a"
+    stored = f"{uuid.uuid4().hex}{suffix}"
+    (AUDIO_DIR / stored).write_bytes(content)
+    row = {"id": asset_id, "filename": file.filename or stored, "stored": stored,
+           "url": f"/api/editor/audio/{asset_id}/file", "duration": _video_duration_seconds(AUDIO_DIR / stored)}
+    rows.append(row)
+    (APP_DATA_DIR / "editor_audio.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    return row
+
+@app.post("/api/editor/audio/extract")
+async def memoir_editor_audio_extract(payload: dict = Body(...)):
+    rows = await memoir_videos_list()
+    try:
+        video_id = int(payload.get("video_id"))
+        start = max(0.0, float(payload.get("start", 0)))
+        end = float(payload.get("end", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="视频或音频提取范围无效")
+    item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="视频素材不存在")
+    source = VIDEOS_DIR / Path(item["stored"]).name
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="视频文件缺失")
+    duration = _video_duration_seconds(source)
+    end = min(end, duration) if duration > 0 else end
+    if end <= start:
+        raise HTTPException(status_code=400, detail="提取结束位置必须晚于开始位置")
+    binary = _ffmpeg_executable()
+    if not binary:
+        raise HTTPException(status_code=503, detail="后端需安装 ffmpeg 才能提取音频")
+    stored = f"{uuid.uuid4().hex}.m4a"
+    target = AUDIO_DIR / stored
+    try:
+        with tempfile.TemporaryDirectory(prefix="memoir-audio-") as work:
+            encoded = Path(work) / stored
+            proc = await asyncio.create_subprocess_exec(
+                binary, "-y", "-ss", str(start), "-i", str(source), "-t", str(end - start),
+                "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(encoded),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            )
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=300)
+            if proc.returncode != 0 or not encoded.is_file() or not encoded.stat().st_size:
+                raise HTTPException(status_code=422, detail=f"提取音频失败：{err.decode(errors='replace')[-400:]}")
+            await asyncio.to_thread(shutil.copy2, encoded, target)
+    except asyncio.TimeoutError as exc:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=504, detail="提取音频超时") from exc
+    audio_rows = _load_editor_audio_assets()
+    asset_id = max([int(row.get("id", 0)) for row in audio_rows] + [0]) + 1
+    audio_row = {"id": asset_id, "filename": f"提取音频_{item.get('filename', '视频')}",
+                 "stored": stored, "url": f"/api/editor/audio/{asset_id}/file", "duration": end - start}
+    audio_rows.append(audio_row)
+    (APP_DATA_DIR / "editor_audio.json").write_text(json.dumps(audio_rows, ensure_ascii=False), encoding="utf-8")
+    return audio_row
+
+@app.get("/api/editor/audio/{asset_id}/file")
+async def memoir_editor_audio_file(asset_id: int):
+    item = next((row for row in _load_editor_audio_assets() if int(row.get("id", 0)) == asset_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="音频素材不存在")
+    path = AUDIO_DIR / Path(item["stored"]).name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="音频文件缺失")
+    import mimetypes
+    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "audio/mpeg")
+
+def _ffmpeg_executable():
+    binary=shutil.which("ffmpeg")
+    if binary: return binary
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception: return None
+
+def _video_duration_seconds(path: Path) -> float:
+    binary=_ffmpeg_executable()
+    if not binary:return 0.0
+    try:
+        result=subprocess.run([binary,"-i",str(path)],capture_output=True,text=True,timeout=30)
+        match=re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)",result.stderr or "")
+        if match:return int(match.group(1))*3600+int(match.group(2))*60+float(match.group(3))
+    except (subprocess.SubprocessError,OSError):pass
+    return 0.0
+
+def _books_read():
+    try: return json.loads(BOOKS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return []
+
+def _books_write(rows):
+    tmp = BOOKS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(BOOKS_FILE)
+
+@app.get("/api/memory-books")
+async def memoir_books_list(): return _books_read()
+
+@app.post("/api/memory-books")
+async def memoir_books_create(payload: dict = Body(...)):
+    rows = _books_read(); now = datetime.utcnow().isoformat()
+    row = {**payload, "id": max([int(x.get("id", 0)) for x in rows] + [0]) + 1, "created_at": now, "updated_at": now}
+    rows.insert(0, row); _books_write(rows); return row
+
+@app.put("/api/memory-books/{book_id}")
+async def memoir_books_update(book_id: int, payload: dict = Body(...)):
+    rows = _books_read()
+    for i, row in enumerate(rows):
+        if int(row.get("id", 0)) == book_id:
+            rows[i] = {**row, **payload, "id": book_id, "updated_at": datetime.utcnow().isoformat()}; _books_write(rows); return rows[i]
+    raise HTTPException(status_code=404, detail="Memory book not found")
+
+@app.delete("/api/memory-books/{book_id}")
+async def memoir_books_delete(book_id: int):
+    rows = _books_read(); kept = [r for r in rows if int(r.get("id", 0)) != book_id]
+    if len(kept) == len(rows): raise HTTPException(status_code=404, detail="Memory book not found")
+    _books_write(kept); return {"status": "ok"}
+
+@app.post("/api/ai/book-captions")
+async def memoir_book_captions(payload: dict = Body(...)):
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(status_code=503, detail="请在后端环境设置 DEEPSEEK_API_KEY")
+    try:
+        ids = list(dict.fromkeys(int(value) for value in (payload.get("photo_ids") or []) if int(value) > 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="photo_ids 必须是照片 ID 列表")
+    if not ids:
+        return {"captions": []}
+    voice = str(payload.get("voice", "纪实白描"))
+    title = str(payload.get("title", ""))
+    context = str(payload.get("context", ""))
+    try:
+        docs = await asyncio.to_thread(get_enhanced_docs, ids)
+        facts: List[str] = []
+        for pid in ids:
+            doc = docs.get(str(pid), {}) if isinstance(docs, dict) else {}
+            facts.append(await _ensure_photo_description(pid, doc, key))
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你为家庭回忆书写简短、自然、有画面感的中文照片配文。"
+                    "严格根据每张照片的视觉描述写作，不编造人物身份、地点或未提供的事件。"
+                    "必须输出 JSON 对象，格式为 {\"captions\":[\"配文1\",\"配文2\"]}；"
+                    "数组长度必须与照片数量一致，每条不超过40个汉字。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"书名：{title}；补充背景：{context}；写作语气：{voice}。"
+                    f"照片视觉描述（按顺序）：{json.dumps(facts, ensure_ascii=False)}。"
+                    "请为每张照片分别写一句适合作为回忆书页配文的短句，并输出 JSON。"
+                ),
+            },
+        ]
+        raw = await asyncio.to_thread(
+            _call_deepseek_chat,
+            messages,
+            key,
+            {"type": "json_object"},
+        )
+        parsed = json.loads(raw)
+        values = parsed.get("captions") if isinstance(parsed, dict) else None
+        if not isinstance(values, list):
+            raise HTTPException(status_code=502, detail="AI 返回的配文格式不正确，请重试。")
+        captions = [str(value).strip() for value in values[:len(ids)]]
+        if len(captions) != len(ids) or any(not caption for caption in captions):
+            raise HTTPException(status_code=502, detail="AI 没有为所有照片生成配文，请重试。")
+        return {"captions": captions}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("DeepSeek book-caption generation failed")
+        raise HTTPException(status_code=502, detail=f"DeepSeek 配文失败：{exc}") from exc
+
+@app.get("/api/videos")
+async def memoir_videos_list():
+    try: return json.loads((APP_DATA_DIR / "videos.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): return []
+
+@app.delete("/api/videos/{video_id}")
+async def memoir_video_delete(video_id: int):
+    rows = await memoir_videos_list()
+    item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="视频素材不存在")
+    source = VIDEOS_DIR / Path(str(item.get("stored", ""))).name
+    if source.is_file():
+        try:
+            await asyncio.to_thread(source.unlink)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"视频文件删除失败：{exc}") from exc
+    kept = [row for row in rows if int(row.get("id", 0)) != video_id]
+    videos_file = APP_DATA_DIR / "videos.json"
+    temp_file = videos_file.with_suffix(".json.tmp")
+    temp_file.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+    temp_file.replace(videos_file)
+    return {"status": "ok", "deleted_id": video_id, "filename": item.get("filename", "")}
+
+@app.get("/api/videos/{video_id}/frames")
+async def memoir_video_frames(video_id:int,count:int=Query(9,ge=2,le=20)):
+    rows=await memoir_videos_list(); item=next((x for x in rows if int(x["id"])==video_id),None)
+    if not item: raise HTTPException(status_code=404,detail="Video not found")
+    src=VIDEOS_DIR/Path(item["stored"]).name; shots=[]
+    duration=max(float(item.get("duration",10)),0.1)
+    for i in range(count):
+        t=float(i+1)/(count+1)*duration
+        name=f"{uuid.uuid4().hex}.jpg"; dst=APP_DATA_DIR/name
+        try:
+            binary=_ffmpeg_executable()
+            if not binary: raise FileNotFoundError("ffmpeg")
+            with tempfile.TemporaryDirectory(prefix="memoir-frame-") as work:
+                encoded=Path(work)/name
+                p=await asyncio.create_subprocess_exec(binary,"-y","-ss",str(t),"-i",str(src),"-frames:v","1","-vf","scale=320:-1",str(encoded),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+                _,err=await asyncio.wait_for(p.communicate(),timeout=60)
+                if p.returncode==0 and encoded.is_file() and encoded.stat().st_size:
+                    await asyncio.to_thread(shutil.copy2,encoded,dst)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503,detail="请在后端安装 ffmpeg 以截取视频封面") from exc
+        if dst.exists():
+            import base64
+            shots.append({"index":i,"time":t,"thumbnail":"data:image/jpeg;base64,"+base64.b64encode(dst.read_bytes()).decode()});dst.unlink(missing_ok=True)
+    if not shots: raise HTTPException(status_code=503,detail="请在后端安装 ffmpeg 以截取封面")
+    return shots
+
+@app.post("/api/videos/{video_id}/ai-rename")
+async def memoir_video_ai_rename(video_id: int):
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="请在后端环境设置 DEEPSEEK_API_KEY")
+    rows = await memoir_videos_list()
+    item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="视频素材不存在")
+    source = VIDEOS_DIR / Path(item["stored"]).name
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="视频文件缺失")
+    binary = _ffmpeg_executable()
+    if not binary:
+        raise HTTPException(status_code=503, detail="后端需安装 ffmpeg 才能读取视频画面")
+
+    duration = float(item.get("duration") or 0) or _video_duration_seconds(source) or 5.0
+    sample_ratios = (0.08, 0.28, 0.5, 0.72, 0.92)
+    frame_paths = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="memoir-video-name-") as work:
+            work_path = Path(work)
+            for index, ratio in enumerate(sample_ratios):
+                timestamp = min(duration * ratio, max(0.0, duration - 0.05))
+                frame = work_path / f"frame-{index}.jpg"
+                process = await asyncio.create_subprocess_exec(
+                    binary, "-y", "-ss", str(timestamp), "-i", str(source),
+                    "-frames:v", "1", "-vf", "scale=360:202:force_original_aspect_ratio=decrease,pad=360:202:(ow-iw)/2:(oh-ih)/2",
+                    "-q:v", "4", str(frame), stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                await asyncio.wait_for(process.communicate(), timeout=60)
+                if process.returncode == 0 and frame.is_file() and frame.stat().st_size:
+                    frame_paths.append((timestamp, frame))
+            if not frame_paths:
+                raise HTTPException(status_code=422, detail="无法从视频中提取画面")
+
+            try:
+                from PIL import Image, ImageDraw
+                from io import BytesIO
+            except ImportError as exc:
+                raise HTTPException(status_code=503, detail="后端缺少 Pillow，无法分析视频画面") from exc
+
+            columns = 3
+            tile_width, tile_height, label_height = 360, 202, 30
+            rows_count = (len(frame_paths) + columns - 1) // columns
+            sheet = Image.new("RGB", (columns * tile_width, rows_count * (tile_height + label_height)), "white")
+            draw = ImageDraw.Draw(sheet)
+            for index, (timestamp, frame_path) in enumerate(frame_paths):
+                with Image.open(frame_path) as opened:
+                    frame_image = opened.convert("RGB")
+                x = (index % columns) * tile_width
+                y = (index // columns) * (tile_height + label_height)
+                sheet.paste(frame_image, (x, y))
+                draw.text((x + 8, y + tile_height + 7), f"画面 {index + 1} · {timestamp:.1f}s", fill="#26364d")
+            encoded_sheet = BytesIO()
+            sheet.save(encoded_sheet, format="JPEG", quality=88, optimize=True)
+            image_data_url = "data:image/jpeg;base64," + base64.b64encode(encoded_sheet.getvalue()).decode("ascii")
+            generated = await asyncio.to_thread(
+                _call_deepseek_vision,
+                image_data_url,
+                api_key,
+                "请根据这张视频关键帧拼图概括视频主要内容，生成一个简洁、准确、适合做文件名的中文名称。只返回名称，控制在 4 到 16 个汉字，不要引号、解释、序号或文件扩展名；不要猜测画面里看不清的信息。",
+                "你是视频素材命名助手。只根据图中关键帧概括视频的主要场景或活动，输出简洁准确的中文名称。只输出名称，不写句子、解释、标点或扩展名；看不清时用中性名称，不猜测人物身份。",
+            )
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="读取视频画面超时") from exc
+
+    previous_name = str(item.get("filename") or "视频")
+    suffix = Path(previous_name).suffix or Path(source.name).suffix or ".mp4"
+    cleaned = generated.strip().splitlines()[0] if generated.strip() else ""
+    cleaned = re.sub(r"^(视频名称|建议名称|名称)\s*[:：]\s*", "", cleaned)
+    cleaned = cleaned.strip(" \t\r\n\"'`“”‘’《》。！？!?,，；;:：")
+    cleaned = re.sub(r"[<>:/\\|?*\x00-\x1f]", "", cleaned)
+    cleaned = re.sub(r"\s+", "", cleaned)
+    for known_suffix in (".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv"):
+        if cleaned.lower().endswith(known_suffix):
+            cleaned = cleaned[:-len(known_suffix)]
+            break
+    cleaned = cleaned[:32].rstrip(" ._-，。")
+    if not cleaned:
+        raise HTTPException(status_code=502, detail="AI 没有生成有效的视频名称")
+    item["filename"] = f"{cleaned}{suffix}"
+    videos_file = APP_DATA_DIR / "videos.json"
+    temp_file = videos_file.with_suffix(".json.tmp")
+    temp_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    temp_file.replace(videos_file)
+    return {"id": video_id, "previous_filename": previous_name, "filename": item["filename"]}
+
+@app.post("/api/videos/{video_id}/cover")
+async def memoir_video_cover(video_id:int,payload:dict=Body(...)):
+    rows=await memoir_videos_list();item=next((x for x in rows if int(x["id"])==video_id),None)
+    if not item: raise HTTPException(status_code=404,detail="Video not found")
+    name=f"{uuid.uuid4().hex}.jpg";dst=APP_DATA_DIR/name;src=VIDEOS_DIR/Path(item["stored"]).name
+    try:
+        binary=_ffmpeg_executable()
+        if not binary: raise FileNotFoundError("ffmpeg")
+        with tempfile.TemporaryDirectory(prefix="memoir-cover-") as work:
+            encoded=Path(work)/name
+            p=await asyncio.create_subprocess_exec(binary,"-y","-ss",str(float(payload.get("time",0))),"-i",str(src),"-frames:v","1",str(encoded),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+            _,err=await asyncio.wait_for(p.communicate(),timeout=60)
+            if p.returncode==0 and encoded.is_file() and encoded.stat().st_size:
+                await asyncio.to_thread(shutil.copy2,encoded,dst)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503,detail="请在后端安装 ffmpeg 以提取视频封面") from exc
+    if not dst.exists():raise HTTPException(status_code=503,detail="无法提取封面，请检查后端 ffmpeg")
+    return {"url":f"/api/covers/{name}"}
+
+@app.get("/api/covers/{name}")
+async def memoir_cover_file(name:str):
+    path=APP_DATA_DIR/Path(name).name
+    if not path.is_file():raise HTTPException(status_code=404,detail="Cover missing")
+    return FileResponse(path,media_type="image/jpeg")
+
+@app.post("/api/videos/batch")
+async def memoir_videos_upload(files: List[UploadFile] = File(...)):
+    rows = await memoir_videos_list(); added = []
+    for f in files:
+        data = await f.read()
+        if not data: continue
+        if len(data) > 200 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail=f"视频 {f.filename or ''} 超过 200MB 限制")
+        vid = max([int(x.get("id", 0)) for x in rows] + [0]) + 1
+        name = f"{uuid.uuid4().hex}{Path(f.filename or 'clip.mp4').suffix or '.mp4'}"
+        target = VIDEOS_DIR / name
+        target.write_bytes(data)
+        duration = 0.0
+        duration = _video_duration_seconds(target)
+        item = {"id": vid, "filename": f.filename or name, "stored": name, "url": f"/api/videos/{vid}/file", "duration": duration, "width": 0, "height": 0}
+        rows.append(item); added.append(item)
+    (APP_DATA_DIR / "videos.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    return {"added": added, "duplicates": []}
+
+@app.post("/api/videos/from-photos")
+async def memoir_videos_from_photos(payload: dict = Body(...)):
+    photo_ids = list(dict.fromkeys(int(x) for x in payload.get("photo_ids", []) if str(x).isdigit()))
+    if not photo_ids: raise HTTPException(status_code=400, detail="请至少选择一张图库照片")
+    duration = min(max(float(payload.get("duration", 3.0)), 1.0), 15.0)
+    binary = _ffmpeg_executable()
+    if not binary: raise HTTPException(status_code=503, detail="需要 ffmpeg 才能把照片加入视频剪辑")
+    rows = await memoir_videos_list(); added = []
+    for photo_id in photo_ids:
+        doc = await asyncio.to_thread(get_image_from_mongo, photo_id)
+        if not doc or not doc.get("relative_path"):
+            raise HTTPException(status_code=404, detail=f"图库照片 {photo_id} 不存在")
+        image_path = _build_photo_path(str(doc["relative_path"]))
+        if not image_path.is_file(): raise HTTPException(status_code=404, detail=f"图库照片 {photo_id} 文件不存在")
+        name=f"{uuid.uuid4().hex}.mp4"; target=VIDEOS_DIR/name
+        # Sandboxed app builds may let the backend write app data while denying
+        # the ffmpeg child process direct access to that directory. Encode in a
+        # temporary directory, then let the backend persist the finished file.
+        with tempfile.TemporaryDirectory(prefix="memoir-photo-video-") as work_dir:
+            encoded = Path(work_dir) / name
+            process=await asyncio.create_subprocess_exec(
+                binary,"-y","-loop","1","-framerate","30","-i",str(image_path),
+                "-t",str(duration),"-vf",
+                "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                "-an","-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p",
+                "-r","30","-movflags","+faststart","-f","mp4",str(encoded),
+                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+            _,err=await process.communicate()
+            if process.returncode != 0 or not encoded.is_file() or encoded.stat().st_size == 0:
+                raise HTTPException(status_code=500,detail=f"照片转视频失败：{err.decode(errors='replace')[-300:]}")
+            try:
+                await asyncio.to_thread(shutil.copy2, encoded, target)
+            except OSError as exc:
+                target.unlink(missing_ok=True)
+                raise HTTPException(status_code=500,detail=f"后端无法保存成片到图库目录：{exc}") from exc
+        video_id=max([int(x.get("id",0)) for x in rows]+[0])+1
+        item={"id":video_id,"filename":f"照片剪辑_{doc.get('filename') or photo_id}.mp4","stored":name,"url":f"/api/videos/{video_id}/file","duration":duration,"width":0,"height":0,"source_photo_id":photo_id}
+        rows.append(item); added.append(item)
+    (APP_DATA_DIR/"videos.json").write_text(json.dumps(rows,ensure_ascii=False),encoding="utf-8")
+    return {"added":added}
+
+
+async def _memoir_apply_photo_effects(photo_ids: List[int], effect: str) -> List[dict]:
+    """Create effect copies in the shared gallery; originals are never overwritten."""
+    from io import BytesIO
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+    try:
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    except ImportError:
+        pass
+
+    results = []
+    for photo_id in photo_ids:
+        doc = await asyncio.to_thread(get_image_from_mongo, photo_id)
+        if not doc or not doc.get("relative_path"):
+            raise HTTPException(status_code=404, detail=f"图库照片 {photo_id} 不存在")
+        source = _build_photo_path(str(doc["relative_path"]))
+        if not source.is_file():
+            raise HTTPException(status_code=404, detail=f"图库照片 {photo_id} 文件不存在")
+        try:
+            with Image.open(source) as opened:
+                image = ImageOps.exif_transpose(opened).convert("RGB")
+            if effect == "black_white":
+                image = ImageOps.grayscale(image).convert("RGB")
+            elif effect == "retro":
+                image = ImageOps.colorize(ImageOps.grayscale(image), "#30251d", "#f5d9a6")
+                image = ImageEnhance.Contrast(image).enhance(1.08)
+            elif effect == "bright":
+                image = ImageEnhance.Brightness(image).enhance(1.22)
+                image = ImageEnhance.Contrast(image).enhance(1.04)
+            elif effect == "warm":
+                tint = Image.new("RGB", image.size, "#ffc477")
+                image = Image.blend(image, tint, 0.13)
+            elif effect == "cool":
+                tint = Image.new("RGB", image.size, "#86bfff")
+                image = Image.blend(image, tint, 0.11)
+            elif effect == "sharpen":
+                image = image.filter(ImageFilter.UnsharpMask(radius=2, percent=145, threshold=3))
+            else:
+                raise HTTPException(status_code=400, detail="暂不支持这个照片效果")
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=92, optimize=True)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"照片 {photo_id} 无法处理：{exc}") from exc
+
+        filename = f"拾光_{effect}_{Path(str(doc.get('filename') or photo_id)).stem}.jpg"
+        relative_path, stored_filename, filesize = _save_photo_file_from_bytes(output.getvalue(), filename)
+        now = datetime.utcnow()
+        new_id = await asyncio.to_thread(allocate_photo_id)
+        await asyncio.to_thread(
+            upsert_image_base,
+            img_id=int(new_id),
+            filename=stored_filename,
+            relative_path=relative_path,
+            mime_type="image/jpeg",
+            filesize=filesize,
+            created_at=now,
+            updated_at=now,
+        )
+        results.append({"id": int(new_id), "url": f"/api/photos/{int(new_id)}/file"})
+    return results
+
+@app.get("/api/videos/{video_id}/file")
+async def memoir_video_file(video_id: int):
+    rows = await memoir_videos_list(); item = next((x for x in rows if int(x["id"]) == video_id), None)
+    if not item: raise HTTPException(status_code=404, detail="Video not found")
+    path = VIDEOS_DIR / Path(item["stored"]).name
+    if not path.is_file(): raise HTTPException(status_code=404, detail="Video file missing")
+    import mimetypes
+    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+
+@app.post("/api/videos/{video_id}/trim")
+async def memoir_video_trim(video_id: int, payload: dict = Body(...)):
+    rows = await memoir_videos_list(); item = next((x for x in rows if int(x["id"]) == video_id), None)
+    if not item: raise HTTPException(status_code=404, detail="Video not found")
+    start=max(0.0,float(payload.get("start",0))); end=float(payload.get("end",0))
+    if end<=start: raise HTTPException(status_code=400,detail="结束时间必须大于开始时间")
+    source=VIDEOS_DIR/Path(item["stored"]).name; name=f"{uuid.uuid4().hex}.mp4"; target=VIDEOS_DIR/name
+    try:
+        binary=_ffmpeg_executable()
+        if not binary: raise FileNotFoundError("ffmpeg")
+        with tempfile.TemporaryDirectory(prefix="memoir-trim-") as work:
+            encoded=Path(work)/name
+            proc=await asyncio.create_subprocess_exec(binary,"-y","-ss",str(start),"-i",str(source),"-t",str(end-start),"-c:v","libx264","-c:a","aac",str(encoded),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+            _,err=await asyncio.wait_for(proc.communicate(),timeout=900)
+            if proc.returncode==0 and encoded.is_file() and encoded.stat().st_size:
+                await asyncio.to_thread(shutil.copy2,encoded,target)
+    except (FileNotFoundError,asyncio.TimeoutError) as exc:
+        target.unlink(missing_ok=True); raise HTTPException(status_code=503,detail="后端需安装 ffmpeg 才能导出剪辑") from exc
+    if proc.returncode!=0 or not target.is_file() or target.stat().st_size==0:
+        target.unlink(missing_ok=True); raise HTTPException(status_code=500,detail=(err or b"ffmpeg error").decode(errors="replace")[-500:])
+    new_id=max([int(x.get("id",0)) for x in rows]+[0])+1
+    result={"id":new_id,"filename":f"剪辑_{item['filename']}","stored":name,"url":f"/api/videos/{new_id}/file","duration":end-start,"width":0,"height":0}
+    rows.append(result); (APP_DATA_DIR/"videos.json").write_text(json.dumps(rows,ensure_ascii=False),encoding="utf-8"); return result
+
+@app.post("/api/videos/render-project")
+async def memoir_video_render_project(payload: dict = Body(...)):
+    rows = await memoir_videos_list()
+    clips = payload.get("clips") or []
+    if not clips:
+        raise HTTPException(status_code=400, detail="时间轴为空，无法导出")
+    if len(clips) > 30:
+        raise HTTPException(status_code=400, detail="单个项目最多导出 30 段素材")
+    binary = _ffmpeg_executable()
+    if not binary:
+        raise HTTPException(status_code=503, detail="缺少 ffmpeg，无法导出剪辑")
+
+    quality = str(payload.get("quality", "1080p")).lower().replace(" ", "")
+    canvas = {"480p": (480, 854), "720p": (720, 1280), "1080p": (1080, 1920),
+              "2k": (1440, 2560), "4k": (2160, 3840)}
+    width, height = canvas.get(quality, canvas["1080p"])
+    project_id = uuid.uuid4().hex
+    output = VIDEOS_DIR / f"{project_id}.mp4"
+    total_duration = 0.0
+    global_mute = bool(payload.get("mute_original", False))
+    effects = {
+        "black_white": "hue=s=0",
+        "warm": "colorbalance=rs=0.08:bs=-0.08",
+        "cool": "colorbalance=rs=-0.08:bs=0.08",
+        "retro": "hue=s=0.75,eq=contrast=1.12:brightness=0.025",
+        "bright": "eq=brightness=0.08",
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="memoir-edit-") as work:
+            work_path = Path(work)
+            parts = []
+            normalized_clips = []
+            for index, clip in enumerate(clips):
+                try:
+                    video_id = int(clip.get("video_id"))
+                    start = max(0.0, float(clip.get("start", 0)))
+                    end = float(clip.get("end", 0))
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail="时间轴片段参数无效")
+                item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
+                if not item or end <= start:
+                    raise HTTPException(status_code=400, detail="时间轴包含无效素材或时间范围")
+                source = VIDEOS_DIR / Path(item["stored"]).name
+                if not source.is_file():
+                    raise HTTPException(status_code=404, detail=f"素材文件缺失：{item.get('filename', '')}")
+                duration = end - start
+                total_duration += duration
+                normalized_clips.append({**clip, "start": start, "end": end, "duration": duration})
+                part = work_path / f"part-{index:03d}.mp4"
+                probe = await asyncio.to_thread(
+                    subprocess.run, [binary, "-i", str(source)], capture_output=True, text=True, timeout=30
+                )
+                has_audio = "Audio:" in (probe.stderr or "") and not global_mute and not bool(clip.get("mute", False))
+                args = [binary, "-y", "-ss", str(start), "-i", str(source)]
+                if has_audio:
+                    args += ["-t", str(duration), "-map", "0:v:0", "-map", "0:a:0", "-af", "apad"]
+                else:
+                    args += ["-f", "lavfi", "-t", str(duration), "-i",
+                             "anullsrc=channel_layout=stereo:sample_rate=44100", "-t", str(duration),
+                             "-map", "0:v:0", "-map", "1:a:0"]
+                effect = effects.get(str(clip.get("effect", "original")), "")
+                filters = [f"scale={width}:{height}:force_original_aspect_ratio=decrease",
+                           f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2", "fps=30", "format=yuv420p"]
+                if effect:
+                    filters.insert(0, effect)
+                args += ["-vf", ",".join(filters), "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                         "-c:a", "aac", "-ar", "44100", "-ac", "2", "-movflags", "+faststart", str(part)]
+                proc = await asyncio.create_subprocess_exec(
+                    *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+                )
+                _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
+                if proc.returncode != 0:
+                    raise HTTPException(status_code=500, detail=f"片段 {index + 1} 处理失败：{err.decode(errors='replace')[-300:]}")
+                parts.append(part)
+
+            manifest = work_path / "concat.txt"
+            manifest.write_text(
+                "".join(f"file '{str(part).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for part in parts),
+                encoding="utf-8",
+            )
+            master = work_path / "master.mp4"
+            proc = await asyncio.create_subprocess_exec(
+                binary, "-y", "-f", "concat", "-safe", "0", "-i", str(manifest), "-c", "copy",
+                "-movflags", "+faststart", str(master), stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
+            if proc.returncode != 0:
+                raise HTTPException(status_code=500, detail=f"合并成片失败：{err.decode(errors='replace')[-300:]}")
+
+            ffmpeg_args = [binary, "-y", "-i", str(master)]
+            filter_graph = ["[0:v]null[v0]"]
+            current_video = "v0"
+            input_index = 1
+            for pip_index, pip in enumerate(payload.get("pip", [])[:3]):
+                pip_id = int(pip.get("video_id", 0))
+                pip_item = next((row for row in rows if int(row.get("id", 0)) == pip_id), None)
+                if not pip_item:
+                    continue
+                pip_source = VIDEOS_DIR / Path(pip_item["stored"]).name
+                if not pip_source.is_file():
+                    continue
+                pip_start = max(0.0, float(pip.get("start", 0)))
+                pip_end = min(total_duration, float(pip.get("end", total_duration)))
+                if pip_end <= pip_start:
+                    continue
+                pip_scale = min(max(float(pip.get("scale", 0.32)), 0.18), 0.55)
+                pip_width = max(2, int(width * pip_scale) // 2 * 2)
+                ffmpeg_args += ["-i", str(pip_source)]
+                pip_label = f"pip{pip_index}"
+                out_label = f"v{pip_index + 1}"
+                px = min(max(float(pip.get("x", 0.68)), 0), 1)
+                py = min(max(float(pip.get("y", 0.67)), 0), 1)
+                filter_graph.append(f"[{input_index}:v]scale={pip_width}:-2,setsar=1[{pip_label}]")
+                filter_graph.append(
+                    f"[{current_video}][{pip_label}]overlay=x='(W-w)*{px}':y='(H-h)*{py}':"
+                    f"enable='between(t,{pip_start},{pip_end})'[{out_label}]"
+                )
+                current_video = out_label
+                input_index += 1
+
+            overlays = payload.get("overlays", [])[:24]
+            if overlays:
+                from PIL import Image, ImageDraw, ImageFont, ImageOps
+                font_paths = [
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/Apple Color Emoji.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "C:/Windows/Fonts/msyh.ttc",
+                ]
+
+                def overlay_font(size, emoji=False):
+                    choices = font_paths[1:] + font_paths[:1] if emoji else font_paths[:1] + font_paths[2:]
+                    for font_path in choices:
+                        if Path(font_path).is_file():
+                            try:
+                                return ImageFont.truetype(font_path, size=size)
+                            except OSError:
+                                continue
+                    return ImageFont.load_default()
+
+                for overlay_index, overlay in enumerate(overlays):
+                    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+                    kind = str(overlay.get("type", "text"))
+                    cx = min(max(float(overlay.get("x", 0.5)), 0), 1) * width
+                    cy = min(max(float(overlay.get("y", 0.5)), 0), 1) * height
+                    if kind == "photo":
+                        photo_id = int(overlay.get("photo_id", 0))
+                        photo_doc = await asyncio.to_thread(get_image_from_mongo, photo_id)
+                        if not photo_doc or not photo_doc.get("relative_path"):
+                            continue
+                        photo_path = _build_photo_path(str(photo_doc["relative_path"]))
+                        if not photo_path.is_file():
+                            continue
+                        with Image.open(photo_path) as source_image:
+                            sticker = ImageOps.exif_transpose(source_image).convert("RGBA")
+                            sticker.thumbnail((int(width * 0.28), int(height * 0.28)))
+                        image.alpha_composite(sticker, (int(cx - sticker.width / 2), int(cy - sticker.height / 2)))
+                    else:
+                        text = str(overlay.get("text", ""))[:80]
+                        if not text:
+                            continue
+                        emoji = kind == "sticker"
+                        font = overlay_font(int(height * (0.075 if emoji else 0.045)), emoji=emoji)
+                        draw = ImageDraw.Draw(image)
+                        box = draw.textbbox((0, 0), text, font=font, embedded_color=emoji)
+                        tw, th = box[2] - box[0], box[3] - box[1]
+                        pad_x, pad_y = (24, 14) if not emoji else (5, 5)
+                        left, top = int(cx - tw / 2), int(cy - th / 2)
+                        style = str(overlay.get("style", "highlight"))
+                        if not emoji and style != "plain":
+                            fill = (22, 31, 50, 215) if style == "highlight" else (0, 0, 0, 155)
+                            draw.rounded_rectangle((left - pad_x, top - pad_y, left + tw + pad_x, top + th + pad_y),
+                                                   radius=20, fill=fill)
+                        draw.text((left, top), text, font=font,
+                                  fill=(255, 255, 255, 255) if not emoji else None,
+                                  stroke_width=2 if not emoji else 0,
+                                  stroke_fill=(20, 30, 50, 220) if not emoji else None,
+                                  embedded_color=emoji)
+                    png = work_path / f"overlay-{overlay_index}.png"
+                    image.save(png)
+                    ffmpeg_args += ["-loop", "1", "-framerate", "30", "-i", str(png)]
+                    start = max(0.0, float(overlay.get("start", 0)))
+                    end = min(total_duration, float(overlay.get("end", total_duration)))
+                    if end <= start:
+                        input_index += 1
+                        continue
+                    out_label = f"v-overlay-{overlay_index}"
+                    overlay_input = f"image{overlay_index}"
+                    filter_graph.append(f"[{input_index}:v]format=rgba[{overlay_input}]")
+                    filter_graph.append(
+                        f"[{current_video}][{overlay_input}]overlay=0:0:eof_action=pass:"
+                        f"enable='between(t,{start},{end})'[{out_label}]"
+                    )
+                    current_video = out_label
+                    input_index += 1
+
+            audio_track = payload.get("audio")
+            audio_output = None
+            if isinstance(audio_track, dict) and audio_track.get("id") is not None:
+                audio_id = int(audio_track.get("id"))
+                audio_item = next((row for row in _load_editor_audio_assets() if int(row.get("id", 0)) == audio_id), None)
+                if audio_item:
+                    audio_path = AUDIO_DIR / Path(audio_item["stored"]).name
+                    if audio_path.is_file():
+                        audio_start = min(max(float(audio_track.get("start", 0)), 0), total_duration)
+                        audio_end = min(max(float(audio_track.get("end", total_duration)), audio_start), total_duration)
+                        audio_duration = audio_end - audio_start
+                        if audio_duration > 0:
+                            ffmpeg_args += ["-i", str(audio_path)]
+                            volume = min(max(float(audio_track.get("volume", 0.85)), 0), 2)
+                            delay = int(audio_start * 1000)
+                            audio_filter = f"[{input_index}:a]atrim=duration={audio_duration},asetpts=PTS-STARTPTS,volume={volume}"
+                            fade_in = min(max(float(audio_track.get("fade_in", 0)), 0), audio_duration / 2)
+                            fade_out = min(max(float(audio_track.get("fade_out", 0)), 0), audio_duration / 2)
+                            if fade_in > 0:
+                                audio_filter += f",afade=t=in:st=0:d={fade_in}"
+                            if fade_out > 0:
+                                audio_filter += f",afade=t=out:st={max(0, audio_duration - fade_out)}:d={fade_out}"
+                            audio_filter += f",adelay={delay}|{delay}[music]"
+                            filter_graph.append(audio_filter)
+                            filter_graph.append("[0:a][music]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+                            audio_output = "aout"
+
+            encoded_output = work_path / "rendered.mp4"
+            ffmpeg_args += ["-filter_complex", ";".join(filter_graph), "-map", f"[{current_video}]"]
+            ffmpeg_args += ["-map", f"[{audio_output}]" if audio_output else "0:a:0"]
+            ffmpeg_args += ["-t", str(total_duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                            "-movflags", "+faststart", str(encoded_output)]
+            proc = await asyncio.create_subprocess_exec(
+                *ffmpeg_args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+            )
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
+            if proc.returncode != 0:
+                raise HTTPException(status_code=500, detail=f"导出成片失败：{err.decode(errors='replace')[-500:]}")
+            if not encoded_output.is_file() or encoded_output.stat().st_size == 0:
+                raise HTTPException(status_code=500, detail="导出失败：ffmpeg 没有生成文件")
+            await asyncio.to_thread(shutil.copy2, encoded_output, output)
+    except asyncio.TimeoutError as exc:
+        output.unlink(missing_ok=True)
+        raise HTTPException(status_code=504, detail="视频导出超时，请减少片段或缩短时长") from exc
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
+
+    new_id = max([int(row.get("id", 0)) for row in rows] + [0]) + 1
+    result = {"id": new_id, "filename": "剪辑成片.mp4", "stored": output.name,
+              "url": f"/api/videos/{new_id}/file", "duration": total_duration,
+              "width": width, "height": height}
+    rows.append(result)
+    (APP_DATA_DIR / "videos.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    return result
+
+if os.path.exists(FRONTEND_DIR):
+    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="static")
+
 if __name__ == "__main__":
     # This is CRITICAL for PyInstaller on Windows to prevent infinite subprocesses.
     multiprocessing.freeze_support()
@@ -4679,7 +5642,7 @@ if __name__ == "__main__":
     # FIX: Re-implement the port discovery logic for Tauri.
     # We need to run the server in a way that we can get the port number.
     
-    host = os.getenv("MEMOIRS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    host = os.getenv("MEMOIRS_HOST", "0.0.0.0").strip() or "0.0.0.0"
     if getattr(sys, 'frozen', False):
         # Desktop bundles can keep their automatic port, while a mobile client
         # can opt into a stable port with MEMOIRS_PORT=8000.

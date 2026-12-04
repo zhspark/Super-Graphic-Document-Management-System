@@ -5,12 +5,10 @@ import '../../models/story_card.dart';
 import '../../services/api_client.dart';
 
 class PreviewStoryCardPage extends StatelessWidget {
-  const PreviewStoryCardPage({
-    super.key,
-    required this.card,
-  });
+  const PreviewStoryCardPage({super.key, required this.card, this.onDelete});
 
   final StoryCard card;
+  final Future<bool> Function()? onDelete;
 
   String _formatMeta() {
     final minutes = card.readingMinutes <= 0 ? 1 : card.readingMinutes;
@@ -40,12 +38,7 @@ class PreviewStoryCardPage extends StatelessWidget {
     void addTextSegment(String text) {
       final t = text.trim();
       if (t.isEmpty) return;
-      widgets.add(
-        Text(
-          t,
-          style: textStyle,
-        ),
-      );
+      widgets.add(Text(t, style: textStyle));
       widgets.add(spacing);
     }
 
@@ -56,9 +49,7 @@ class PreviewStoryCardPage extends StatelessWidget {
 
       final rawIndex = m.group(1);
       final idx = rawIndex == null ? null : int.tryParse(rawIndex);
-      if (idx != null &&
-          idx >= 0 &&
-          idx < card.imagePhotoIds.length) {
+      if (idx != null && idx >= 0 && idx < card.imagePhotoIds.length) {
         final photoId = card.imagePhotoIds[idx];
         final url = '${api.base}/api/photos/$photoId/file';
         widgets.add(
@@ -115,6 +106,20 @@ class PreviewStoryCardPage extends StatelessWidget {
         elevation: 0.5,
         foregroundColor: Colors.black87,
         titleSpacing: 0,
+        actions: [
+          if (onDelete != null)
+            IconButton(
+              tooltip: '删除卡片',
+              onPressed: () async {
+                final deleted = await onDelete!.call();
+                if (deleted && context.mounted) {
+                  Navigator.of(context).pop(true);
+                }
+              },
+              icon: const Icon(Icons.delete_outline_rounded),
+              color: Colors.redAccent,
+            ),
+        ],
         centerTitle: false,
         title: Text(
           '故事详情',
@@ -163,9 +168,7 @@ class PreviewStoryCardPage extends StatelessWidget {
                     const SizedBox(height: 24),
                   ],
                   Text(
-                    card.title.trim().isEmpty
-                        ? '无题故事'
-                        : card.title.trim(),
+                    card.title.trim().isEmpty ? '无题故事' : card.title.trim(),
                     style: theme.textTheme.headlineSmall?.copyWith(
                       fontSize: 28,
                       height: 1.25,

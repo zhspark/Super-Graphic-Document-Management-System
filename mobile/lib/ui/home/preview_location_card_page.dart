@@ -217,9 +217,14 @@ class _TripPreviewMapLayer extends StatelessWidget {
 
 /// 行程卡片沉浸式地图预览（只读）。
 class PreviewLocationCardPage extends StatefulWidget {
-  const PreviewLocationCardPage({super.key, required this.locationCard});
+  const PreviewLocationCardPage({
+    super.key,
+    required this.locationCard,
+    this.onDelete,
+  });
 
   final LocationCard locationCard;
+  final Future<bool> Function()? onDelete;
 
   @override
   State<PreviewLocationCardPage> createState() =>
@@ -239,6 +244,13 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
   String? _errorMessage;
   String? _selectedPointId;
   List<GlobalKey> _itemKeys = [];
+
+  Future<void> _deleteCard() async {
+    final onDelete = widget.onDelete;
+    if (onDelete == null) return;
+    final deleted = await onDelete();
+    if (deleted && mounted) Navigator.of(context).pop(true);
+  }
 
   String get _tripTitle {
     final t = widget.locationCard.title.trim();
@@ -275,7 +287,9 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
     });
     try {
       final api = context.read<ApiClient>();
-      final points = await api.fetchTripCheckInPreviewPoints(widget.locationCard.id);
+      final points = await api.fetchTripCheckInPreviewPoints(
+        widget.locationCard.id,
+      );
       if (!mounted) return;
       setState(() {
         _points = points;
@@ -346,7 +360,10 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
                 children: [
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+                    icon: const Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 20,
+                    ),
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.white.withValues(alpha: 0.18),
                       foregroundColor: Colors.black87,
@@ -365,7 +382,17 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 52),
+                  if (widget.onDelete != null)
+                    IconButton(
+                      tooltip: '删除卡片',
+                      onPressed: _deleteCard,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      style: IconButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                      ),
+                    )
+                  else
+                    const SizedBox(width: 52),
                 ],
               ),
             ),
@@ -638,10 +665,7 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
                             color: selected
                                 ? const Color(0xFF6B3DBB)
                                 : Colors.grey.shade400,
-                            border: Border.all(
-                              color: Colors.white,
-                              width: 2,
-                            ),
+                            border: Border.all(color: Colors.white, width: 2),
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.black.withValues(alpha: 0.08),
@@ -676,7 +700,9 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          point.locationName.isEmpty ? '未命名地点' : point.locationName,
+                          point.locationName.isEmpty
+                              ? '未命名地点'
+                              : point.locationName,
                           style: theme.textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w800,
                             color: Colors.black87,
@@ -710,16 +736,18 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
                                     width: 72,
                                     height: 72,
                                     fit: BoxFit.cover,
-                                    errorBuilder: (context, error, stackTrace) => Container(
-                                      width: 72,
-                                      height: 72,
-                                      color: Colors.grey.shade200,
-                                      alignment: Alignment.center,
-                                      child: const Icon(
-                                        Icons.broken_image_outlined,
-                                        color: Colors.grey,
-                                      ),
-                                    ),
+                                    errorBuilder:
+                                        (context, error, stackTrace) =>
+                                            Container(
+                                              width: 72,
+                                              height: 72,
+                                              color: Colors.grey.shade200,
+                                              alignment: Alignment.center,
+                                              child: const Icon(
+                                                Icons.broken_image_outlined,
+                                                color: Colors.grey,
+                                              ),
+                                            ),
                                   ),
                                 );
                               },
@@ -755,20 +783,11 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
       SliverToBoxAdapter(child: _buildSheetHeader(theme, _points.length)),
       const SliverToBoxAdapter(child: SizedBox(height: 4)),
       SliverList(
-        delegate: SliverChildBuilderDelegate(
-          (context, index) {
-            final point = _points[index];
-            final isLast = index == _points.length - 1;
-            return _buildTimelineRow(
-              context,
-              theme,
-              point,
-              index,
-              isLast,
-            );
-          },
-          childCount: _points.length,
-        ),
+        delegate: SliverChildBuilderDelegate((context, index) {
+          final point = _points[index];
+          final isLast = index == _points.length - 1;
+          return _buildTimelineRow(context, theme, point, index, isLast);
+        }, childCount: _points.length),
       ),
       const SliverToBoxAdapter(child: SizedBox(height: 28)),
     ];
@@ -810,8 +829,9 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
           expand: false,
           builder: (context, scrollController) {
             return ClipRRect(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
               child: BackdropFilter(
                 filter: ui.ImageFilter.blur(sigmaX: 15, sigmaY: 15),
                 child: Container(
@@ -836,8 +856,9 @@ class _PreviewLocationCardPageState extends State<PreviewLocationCardPage> {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final screenHeight = MediaQuery.sizeOf(context).height;
 
-    final mapPoints =
-        _phase == _PointsPhase.ready && _points.isNotEmpty ? _points : <CheckInPreviewPoint>[];
+    final mapPoints = _phase == _PointsPhase.ready && _points.isNotEmpty
+        ? _points
+        : <CheckInPreviewPoint>[];
 
     return Scaffold(
       backgroundColor: Colors.grey[50],

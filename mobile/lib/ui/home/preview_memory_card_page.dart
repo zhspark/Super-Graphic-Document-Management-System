@@ -5,12 +5,10 @@ import 'package:flutter/material.dart';
 import 'add_memory_card_page.dart';
 
 class PreviewMemoryCardPage extends StatelessWidget {
-  const PreviewMemoryCardPage({
-    super.key,
-    required this.card,
-  });
+  const PreviewMemoryCardPage({super.key, required this.card, this.onDelete});
 
   final MemoryCard card;
+  final Future<bool> Function()? onDelete;
 
   static const _expandedHeight = 350.0;
 
@@ -26,7 +24,10 @@ class PreviewMemoryCardPage extends StatelessWidget {
     // - count CJK characters as "words"
     // - count latin words split by whitespace
     final cjkCount = RegExp(r'[\u4E00-\u9FFF]').allMatches(t).length;
-    final latinWordCount = t.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).length;
+    final latinWordCount = t
+        .split(RegExp(r'\s+'))
+        .where((e) => e.isNotEmpty)
+        .length;
     final tokens = (cjkCount + latinWordCount).clamp(1, 200000);
 
     final minutes = (tokens / 250).ceil();
@@ -63,10 +64,7 @@ class PreviewMemoryCardPage extends StatelessWidget {
             ),
           );
 
-    return Hero(
-      tag: heroTag,
-      child: img,
-    );
+    return Hero(tag: heroTag, child: img);
   }
 
   @override
@@ -112,6 +110,20 @@ class PreviewMemoryCardPage extends StatelessWidget {
                 backgroundColor: Colors.white,
                 elevation: 0,
                 automaticallyImplyLeading: false,
+                actions: [
+                  if (onDelete != null)
+                    IconButton(
+                      tooltip: '删除卡片',
+                      onPressed: () async {
+                        final deleted = await onDelete!.call();
+                        if (deleted && context.mounted) {
+                          Navigator.of(context).pop(true);
+                        }
+                      },
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      color: Colors.redAccent,
+                    ),
+                ],
                 flexibleSpace: FlexibleSpaceBar(
                   background: Stack(
                     fit: StackFit.expand,
@@ -133,10 +145,7 @@ class PreviewMemoryCardPage extends StatelessWidget {
                                 final path = imagePaths[index];
                                 final heroTag =
                                     'card_image_${card.id ?? 'new'}_$index';
-                                return _buildCoverImage(
-                                  path,
-                                  heroTag: heroTag,
-                                );
+                                return _buildCoverImage(path, heroTag: heroTag);
                               },
                             ),
                       // 纯视觉遮罩层：不要拦截触摸手势，保证 PageView 可左右滑动。
@@ -250,9 +259,7 @@ class PreviewMemoryCardPage extends StatelessWidget {
 }
 
 class _LeftEdgePopGesture extends StatefulWidget {
-  const _LeftEdgePopGesture({
-    required this.onPop,
-  });
+  const _LeftEdgePopGesture({required this.onPop});
 
   final VoidCallback onPop;
 

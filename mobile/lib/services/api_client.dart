@@ -9,16 +9,17 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../models/check_in_preview_point.dart';
+import '../models/memory_book.dart';
+import '../models/video.dart';
 
 /// 轻量封装 FastAPI 后端的 HTTP 调用。
 ///
 /// 后续可以把 baseUrl 做成可配置（例如从设置页修改）。
 ///
 class ApiClient {
-  ApiClient({
-    required this.baseUrl,
-  })  : _normalizedBase = _withoutTrailingSlash(baseUrl),
-        _dio = Dio(BaseOptions(baseUrl: _withoutTrailingSlash(baseUrl)));
+  ApiClient({required this.baseUrl})
+    : _normalizedBase = _withoutTrailingSlash(baseUrl),
+      _dio = Dio(BaseOptions(baseUrl: _withoutTrailingSlash(baseUrl)));
 
   String baseUrl;
 
@@ -48,7 +49,8 @@ class ApiClient {
         queryParameters: {'lat': lat, 'lng': lng},
       );
       if (response.data is Map<String, dynamic>) {
-        return (response.data as Map<String, dynamic>)['name'] as String? ?? '未知地点';
+        return (response.data as Map<String, dynamic>)['name'] as String? ??
+            '未知地点';
       }
       return '未知地点';
     } catch (e) {
@@ -65,7 +67,9 @@ class ApiClient {
         queryParameters: {'keyword': keyword},
       );
       if (response.data is! Map<String, dynamic>) return [];
-      final pois = (response.data as Map<String, dynamic>)['pois'] as List<dynamic>? ?? [];
+      final pois =
+          (response.data as Map<String, dynamic>)['pois'] as List<dynamic>? ??
+          [];
       return pois.map((e) => Map<String, dynamic>.from(e as Map)).toList();
     } catch (e) {
       debugPrint('❌ 后端 POI 搜索异常: $e');
@@ -112,13 +116,28 @@ class ApiClient {
 
   /// 暴露给 UI 用于拼接图片地址等（已去除尾斜杠，可安全直接拼接 '/api/...'）。
   String get base => _normalizedBase;
+  String photoUrl(int id) => '$_normalizedBase/api/photos/$id/file';
+  String videoUrl(int id) => '$_normalizedBase/api/videos/$id/file';
+  String resolveUrl(String value) =>
+      value.startsWith('http') ? value : '$_normalizedBase$value';
+  String? bookCoverUrl(MemoryBook book) {
+    final id =
+        book.coverPhotoId ??
+        (book.photoIds.isEmpty ? null : book.photoIds.first);
+    if (id != null) return photoUrl(id);
+    final url = book.coverUrl?.trim() ?? '';
+    return url.isEmpty ? null : resolveUrl(url);
+  }
 
   Future<Map<String, dynamic>> getJson(String path) async {
     final response = await http.get(_uri(path));
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return json.decode(response.body) as Map<String, dynamic>;
     }
-    throw ApiException('GET $path failed: ${response.statusCode}', response.body);
+    throw ApiException(
+      'GET $path failed: ${response.statusCode}',
+      response.body,
+    );
   }
 
   Future<List<dynamic>> getJsonList(String path) async {
@@ -126,7 +145,10 @@ class ApiClient {
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return json.decode(response.body) as List<dynamic>;
     }
-    throw ApiException('GET $path failed: ${response.statusCode}', response.body);
+    throw ApiException(
+      'GET $path failed: ${response.statusCode}',
+      response.body,
+    );
   }
 
   Future<Map<String, dynamic>> postJson(
@@ -144,9 +166,11 @@ class ApiClient {
       }
       return json.decode(response.body) as Map<String, dynamic>;
     }
-    throw ApiException('POST $path failed: ${response.statusCode}', response.body);
+    throw ApiException(
+      'POST $path failed: ${response.statusCode}',
+      response.body,
+    );
   }
-
 
   Future<Map<String, dynamic>> startSortingSimplified({
     required String libraryRoot,
@@ -161,10 +185,7 @@ class ApiClient {
       if (maintainHierarchy != null) 'maintain_hierarchy': maintainHierarchy,
     };
 
-    return postJson(
-      '/api/start-sorting-simplified',
-      body: body,
-    );
+    return postJson('/api/start-sorting-simplified', body: body);
   }
 
   /// 人脸批量录入：上传某个人的一组照片并触发后端的人脸编码。
@@ -214,10 +235,13 @@ class ApiClient {
   ///
   /// 后端返回的数据结构示例：
   /// { "images": [ { "filename": "...", "url": "/api/enrollment/image/xxx/yyy.jpg" }, ... ] }
-  Future<List<Map<String, dynamic>>> getEnrolledPersonImages(String personName) async {
+  Future<List<Map<String, dynamic>>> getEnrolledPersonImages(
+    String personName,
+  ) async {
     final encodedName = Uri.encodeComponent(personName);
     final data = await getJson('/api/enrolled-faces/$encodedName/images');
-    final list = (data['images'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final list = (data['images'] as List<dynamic>? ?? [])
+        .cast<Map<String, dynamic>>();
     return list;
   }
 
@@ -236,10 +260,7 @@ class ApiClient {
   ) {
     return postJson(
       '/api/delete-enrolled-images',
-      body: {
-        'person_name': personName,
-        'filenames': filenames,
-      },
+      body: {'person_name': personName, 'filenames': filenames},
     );
   }
 
@@ -286,17 +307,11 @@ class ApiClient {
     required List<Map<String, dynamic>> points,
   }) async {
     final normalizedPoints = points
-        .map((p) => <String, dynamic>{
-              ...p,
-              'coordinate_system': 'GCJ-02',
-            })
+        .map((p) => <String, dynamic>{...p, 'coordinate_system': 'GCJ-02'})
         .toList();
     final response = await _dio.post<Map<String, dynamic>>(
       '/api/trips',
-      data: {
-        'title': title,
-        'points': normalizedPoints,
-      },
+      data: {'title': title, 'points': normalizedPoints},
     );
     return response.data ?? {};
   }
@@ -510,7 +525,9 @@ class ApiClient {
       final data = response.data ?? <String, dynamic>{};
       return {
         'added': data['added'] is List ? data['added'] as List : <dynamic>[],
-        'duplicates': data['duplicates'] is List ? data['duplicates'] as List : <dynamic>[],
+        'duplicates': data['duplicates'] is List
+            ? data['duplicates'] as List
+            : <dynamic>[],
       };
     }
     throw ApiException(
@@ -564,11 +581,13 @@ class ApiClient {
 
   static MediaType? _mimeForPath(String path) {
     final lower = path.toLowerCase();
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return MediaType('image', 'jpeg');
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))
+      return MediaType('image', 'jpeg');
     if (lower.endsWith('.png')) return MediaType('image', 'png');
     if (lower.endsWith('.gif')) return MediaType('image', 'gif');
     if (lower.endsWith('.webp')) return MediaType('image', 'webp');
-    if (lower.endsWith('.heic') || lower.endsWith('.heif')) return MediaType('image', 'heic');
+    if (lower.endsWith('.heic') || lower.endsWith('.heif'))
+      return MediaType('image', 'heic');
     return null;
   }
 
@@ -590,10 +609,13 @@ class ApiClient {
   Future<BotChatResult> botChat(
     List<Map<String, String>> messages, {
     String? personContext,
+    List<int> photoIds = const [],
   }) async {
     final body = <String, dynamic>{
       'messages': messages,
-      if (personContext != null && personContext.isNotEmpty) 'person_context': personContext,
+      if (personContext != null && personContext.isNotEmpty)
+        'person_context': personContext,
+      if (photoIds.isNotEmpty) 'photo_ids': photoIds,
     };
     final data = await postJson('/api/ai/chat', body: body);
     final content = data['content'] as String? ?? '';
@@ -614,14 +636,195 @@ class ApiClient {
   Future<void> delete(String path) async {
     final response = await http.delete(_uri(path));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ApiException('DELETE $path failed: ${response.statusCode}', response.body);
+      throw ApiException(
+        'DELETE $path failed: ${response.statusCode}',
+        response.body,
+      );
     }
+  }
+
+  // 回忆书接口复用 MemoirScore 统一后端与照片图库。
+  Future<List<MemoryBook>> getMemoryBooks() async =>
+      (await getJsonList('/api/memory-books'))
+          .map((e) => MemoryBook.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+  Future<MemoryBook> createMemoryBook(MemoryBook book) async =>
+      MemoryBook.fromJson(
+        await postJson('/api/memory-books', body: book.toJson()),
+      );
+  Future<MemoryBook> updateMemoryBook(int id, MemoryBook book) async {
+    final r = await http.put(
+      _uri('/api/memory-books/$id'),
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode(book.toJson()),
+    );
+    if (r.statusCode < 200 || r.statusCode >= 300)
+      throw ApiException('更新回忆书失败', r.body);
+    return MemoryBook.fromJson(jsonDecode(r.body) as Map<String, dynamic>);
+  }
+
+  Future<void> deleteMemoryBook(int id) => delete('/api/memory-books/$id');
+  Future<List<VideoItem>> listVideos() async =>
+      (await getJsonList('/api/videos'))
+          .map((e) => VideoItem.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+  Future<Map<String, dynamic>> aiRenameVideo(int id) =>
+      postJson('/api/videos/$id/ai-rename');
+  Future<List<Map<String, dynamic>>> videoFrames(
+    int id, {
+    int count = 9,
+  }) async => (await getJsonList(
+    '/api/videos/$id/frames?count=$count',
+  )).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  Future<String> createVideoCover(int id, double time) async => (await postJson(
+    '/api/videos/$id/cover',
+    body: {'time': time},
+  ))['url'].toString();
+  Future<VideoItem?> uploadVideoBytes(Uint8List bytes, String filename) async {
+    final form = FormData();
+    final name = filename.toLowerCase();
+    final subtype = name.endsWith('.mov')
+        ? 'quicktime'
+        : name.endsWith('.webm')
+        ? 'webm'
+        : 'mp4';
+    form.files.add(
+      MapEntry(
+        'files',
+        MultipartFile.fromBytes(
+          bytes,
+          filename: filename,
+          contentType: MediaType('video', subtype),
+        ),
+      ),
+    );
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/videos/batch',
+        data: form,
+      );
+      if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300)
+        throw ApiException('上传视频失败', response.data.toString());
+      final added = response.data?['added'];
+      if (added is List && added.isNotEmpty && added.first is Map) {
+        return VideoItem.fromJson(
+          Map<String, dynamic>.from(added.first as Map),
+        );
+      }
+      return null;
+    } on DioException catch (e) {
+      if (e.response == null) {
+        throw ApiException(
+          '上传视频无法连接后端 $baseUrl：${e.message ?? '请检查后端是否运行，以及设备是否能访问该地址'}',
+        );
+      }
+      throw ApiException(
+        '上传视频失败：${e.message ?? '请求失败'}',
+        e.response?.data?.toString(),
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> uploadEditorAudioBytes(
+    Uint8List bytes,
+    String filename,
+  ) async {
+    final extension = filename.split('.').last.toLowerCase();
+    final subtype = switch (extension) {
+      'wav' => 'wav',
+      'aac' => 'aac',
+      'mp3' => 'mpeg',
+      'ogg' => 'ogg',
+      'm4a' => 'mp4',
+      _ => 'mpeg',
+    };
+    final form = FormData.fromMap({
+      'file': MultipartFile.fromBytes(
+        bytes,
+        filename: filename,
+        contentType: MediaType('audio', subtype),
+      ),
+    });
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/editor/audio',
+        data: form,
+      );
+      return response.data ?? const {};
+    } on DioException catch (e) {
+      throw ApiException(
+        '音频上传失败：${e.response == null ? '无法连接后端 $baseUrl' : (e.message ?? '请求失败')}',
+        e.response?.data?.toString(),
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> trimVideo(int id, double start, double end) =>
+      postJson('/api/videos/$id/trim', body: {'start': start, 'end': end});
+  Future<List<VideoItem>> createVideosFromPhotos(
+    List<int> photoIds, {
+    double duration = 3,
+  }) async {
+    final result = await postJson(
+      '/api/videos/from-photos',
+      body: {'photo_ids': photoIds, 'duration': duration},
+    );
+    return (result['added'] as List? ?? const [])
+        .map((e) => VideoItem.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> renderVideoProject(
+    List<Map<String, dynamic>> clips, {
+    List<Map<String, dynamic>> overlays = const [],
+    Map<String, dynamic>? audio,
+    List<Map<String, dynamic>> pip = const [],
+    String quality = '1080p',
+    bool muteOriginal = false,
+  }) => postJson(
+    '/api/videos/render-project',
+    body: {
+      'clips': clips,
+      'overlays': overlays,
+      'audio': audio,
+      'pip': pip,
+      'quality': quality,
+      'mute_original': muteOriginal,
+    },
+  );
+
+  Future<Map<String, dynamic>> extractEditorAudio(
+    int videoId,
+    double start,
+    double end,
+  ) => postJson(
+    '/api/editor/audio/extract',
+    body: {'video_id': videoId, 'start': start, 'end': end},
+  );
+  Future<List<String>> generateBookCaptions(
+    List<int> ids, {
+    required String voice,
+    String title = '',
+    String context = '',
+  }) async {
+    final d = await postJson(
+      '/api/ai/book-captions',
+      body: {
+        'photo_ids': ids,
+        'voice': voice,
+        'title': title,
+        'context': context,
+      },
+    );
+    return (d['captions'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList();
   }
 
   // =========================================================================
   // 🚨 修复：兼容 Web 和移动端的图片上传方法（基于字节流 Uint8List，移到了类内部）
   // =========================================================================
-  
+
   /// 上传单张封面图（兼容 Web）
   Future<Map<String, dynamic>> uploadCoverFromBytes(
     Uint8List bytes,
@@ -632,11 +835,7 @@ class ApiClient {
     final request = http.MultipartRequest('POST', uri);
 
     request.files.add(
-      http.MultipartFile.fromBytes(
-        'file', 
-        bytes,
-        filename: filename,
-      ),
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
     );
 
     final streamedResponse = await request.send();
@@ -655,46 +854,44 @@ class ApiClient {
     List<String> filenames, {
     void Function(int, int)? onSendProgress,
   }) async {
-    final uri = Uri.parse('$base/api/photos/batch');
-    final request = http.MultipartRequest('POST', uri);
-
+    final form = FormData();
     for (int i = 0; i < bytesList.length; i++) {
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'files', 
-          bytesList[i],
-          filename: filenames[i],
+      form.files.add(
+        MapEntry(
+          'files',
+          MultipartFile.fromBytes(
+            bytesList[i],
+            filename: filenames[i],
+            contentType: _mimeForPath(filenames[i]),
+          ),
         ),
       );
     }
-
-    final streamedResponse = await request.send();
-    final response = await http.Response.fromStream(streamedResponse);
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    } else {
-      throw Exception('批量图片上传失败: ${response.statusCode} ${response.body}');
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/photos/batch',
+        data: form,
+        onSendProgress: onSendProgress,
+      );
+      return response.data ?? const {};
+    } on DioException catch (e) {
+      throw ApiException(
+        '批量图片上传失败：${e.message ?? '无法连接后端'}',
+        e.response?.data?.toString(),
+      );
     }
   }
 }
 
 class BotChatResult {
-  const BotChatResult({
-    required this.content,
-    this.photos = const [],
-  });
+  const BotChatResult({required this.content, this.photos = const []});
 
   final String content;
   final List<BotChatPhoto> photos;
 }
 
 class BotChatPhoto {
-  const BotChatPhoto({
-    required this.id,
-    required this.url,
-    this.description,
-  });
+  const BotChatPhoto({required this.id, required this.url, this.description});
 
   factory BotChatPhoto.fromJson(Map<String, dynamic> json) {
     return BotChatPhoto(

@@ -110,8 +110,10 @@ class _HomePageState extends State<HomePage> {
     if (t.isEmpty) return 1;
 
     final cjkCount = RegExp(r'[\u4E00-\u9FFF]').allMatches(t).length;
-    final latinWordCount =
-        t.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).length;
+    final latinWordCount = t
+        .split(RegExp(r'\s+'))
+        .where((e) => e.isNotEmpty)
+        .length;
     final tokens = (cjkCount + latinWordCount).clamp(1, 200000);
 
     final minutes = (tokens / 250).ceil();
@@ -153,19 +155,18 @@ class _HomePageState extends State<HomePage> {
       } catch (e) {
         debugPrint('保存首页缓存失败：$e');
       }
-      if (mounted) _showHomeSnapshot({
-        'memories': results[0],
-        'stories': results[1],
-        'trips': results[2],
-      });
+      if (mounted)
+        _showHomeSnapshot({
+          'memories': results[0],
+          'stories': results[1],
+          'trips': results[2],
+        });
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
       final hasCache = cached != null || _items.isNotEmpty;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(hasCache ? '网络不可用，正在显示本地缓存。' : '加载首页数据失败：$e'),
-        ),
+        SnackBar(content: Text(hasCache ? '网络不可用，正在显示本地缓存。' : '加载首页数据失败：$e')),
       );
     }
   }
@@ -182,68 +183,66 @@ class _HomePageState extends State<HomePage> {
     final storyJson = snapshot['stories'] as List<dynamic>? ?? const [];
     final tripsJson = snapshot['trips'] as List<dynamic>? ?? const [];
 
-      final memoryCards = <MemoryCard>[];
-      for (final item in memoryJson) {
-        if (item is Map<String, dynamic>) {
-          memoryCards.add(MemoryCard.fromJson(item));
-        } else if (item is Map) {
-          memoryCards.add(MemoryCard.fromJson(item.cast<String, dynamic>()));
+    final memoryCards = <MemoryCard>[];
+    for (final item in memoryJson) {
+      if (item is Map<String, dynamic>) {
+        memoryCards.add(MemoryCard.fromJson(item));
+      } else if (item is Map) {
+        memoryCards.add(MemoryCard.fromJson(item.cast<String, dynamic>()));
+      }
+    }
+
+    final storyCards = <StoryCard>[];
+    for (final item in storyJson) {
+      if (item is Map<String, dynamic>) {
+        storyCards.add(StoryCard.fromJson(item));
+      } else if (item is Map) {
+        storyCards.add(StoryCard.fromJson(item.cast<String, dynamic>()));
+      }
+    }
+
+    final locationCards = <LocationCard>[];
+    for (final item in tripsJson) {
+      if (item is Map<String, dynamic>) {
+        locationCards.add(LocationCard.fromJson(item));
+      } else if (item is Map) {
+        locationCards.add(LocationCard.fromJson(item.cast<String, dynamic>()));
+      }
+    }
+
+    final combined = <dynamic>[];
+    combined
+      ..addAll(memoryCards)
+      ..addAll(storyCards)
+      ..addAll(locationCards);
+
+    DateTime _createdAtOf(dynamic item) {
+      if (item is MemoryCard) {
+        final raw = item.createdAt;
+        if (raw == null || raw.isEmpty) {
+          return DateTime.fromMillisecondsSinceEpoch(0);
+        }
+        try {
+          return DateTime.parse(raw);
+        } catch (_) {
+          return DateTime.fromMillisecondsSinceEpoch(0);
         }
       }
-
-      final storyCards = <StoryCard>[];
-      for (final item in storyJson) {
-        if (item is Map<String, dynamic>) {
-          storyCards.add(StoryCard.fromJson(item));
-        } else if (item is Map) {
-          storyCards.add(StoryCard.fromJson(item.cast<String, dynamic>()));
-        }
+      if (item is StoryCard) {
+        return item.createdAt;
       }
-
-      final locationCards = <LocationCard>[];
-      for (final item in tripsJson) {
-        if (item is Map<String, dynamic>) {
-          locationCards.add(LocationCard.fromJson(item));
-        } else if (item is Map) {
-          locationCards.add(LocationCard.fromJson(item.cast<String, dynamic>()));
-        }
+      if (item is LocationCard) {
+        return item.createdAt;
       }
+      return DateTime.fromMillisecondsSinceEpoch(0);
+    }
 
-      final combined = <dynamic>[];
-      combined
-        ..addAll(memoryCards)
-        ..addAll(storyCards)
-        ..addAll(locationCards);
+    combined.sort((a, b) => _createdAtOf(b).compareTo(_createdAtOf(a)));
 
-      DateTime _createdAtOf(dynamic item) {
-        if (item is MemoryCard) {
-          final raw = item.createdAt;
-          if (raw == null || raw.isEmpty) {
-            return DateTime.fromMillisecondsSinceEpoch(0);
-          }
-          try {
-            return DateTime.parse(raw);
-          } catch (_) {
-            return DateTime.fromMillisecondsSinceEpoch(0);
-          }
-        }
-        if (item is StoryCard) {
-          return item.createdAt;
-        }
-        if (item is LocationCard) {
-          return item.createdAt;
-        }
-        return DateTime.fromMillisecondsSinceEpoch(0);
-      }
-
-      combined.sort(
-        (a, b) => _createdAtOf(b).compareTo(_createdAtOf(a)),
-      );
-
-      setState(() {
-        _items = combined;
-        _isLoading = false;
-      });
+    setState(() {
+      _items = combined;
+      _isLoading = false;
+    });
   }
 
   String _cardTypeLabel(dynamic item) {
@@ -253,14 +252,12 @@ class _HomePageState extends State<HomePage> {
     return '内容';
   }
 
-  Future<void> _maybeDeleteCard(BuildContext context, dynamic item) async {
+  Future<bool> _maybeDeleteCard(BuildContext context, dynamic item) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除卡片'),
-        content: Text(
-          '确定删除这条${_cardTypeLabel(item)}吗？此操作不可恢复。',
-        ),
+        content: Text('确定删除这条${_cardTypeLabel(item)}吗？此操作不可恢复。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -274,22 +271,22 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
-    await _deleteCardFromServer(item);
+    if (ok != true || !mounted) return false;
+    return _deleteCardFromServer(item);
   }
 
-  Future<void> _deleteCardFromServer(dynamic item) async {
+  Future<bool> _deleteCardFromServer(dynamic item) async {
     final api = context.read<ApiClient>();
     try {
       if (item is MemoryCard) {
         final id = item.id;
         if (id == null) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('无法删除：缺少卡片 ID')),
-            );
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('无法删除：缺少卡片 ID')));
           }
-          return;
+          return false;
         }
         await api.delete('/api/memory-cards/$id');
       } else if (item is StoryCard) {
@@ -297,19 +294,21 @@ class _HomePageState extends State<HomePage> {
       } else if (item is LocationCard) {
         await api.delete('/api/trips/${item.id}');
       } else {
-        return;
+        return false;
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       await _fetchHomeData();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已删除')),
-      );
+      if (!mounted) return false;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已删除')));
+      return true;
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('删除失败：$e')),
-      );
+      if (!mounted) return false;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('删除失败：$e')));
+      return false;
     }
   }
 
@@ -331,164 +330,176 @@ class _HomePageState extends State<HomePage> {
           child: Stack(
             children: [
               CustomScrollView(
-              // Content scrolls "behind" the fixed glass header.
-              slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    _pageHPad,
-                    MediaQuery.of(context).padding.top + 70,
-                    _pageHPad,
-                    12,
-                  ),
-                  sliver: _isLoading
-                      ? const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.only(top: 40),
-                            child: Center(
-                              child: CircularProgressIndicator(),
+                // Content scrolls "behind" the fixed glass header.
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      _pageHPad,
+                      MediaQuery.of(context).padding.top + 70,
+                      _pageHPad,
+                      12,
+                    ),
+                    sliver: _isLoading
+                        ? const SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.only(top: 40),
+                              child: Center(child: CircularProgressIndicator()),
                             ),
-                          ),
-                        )
-                      : _items.isEmpty
-                          ? SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.only(top: 48),
-                                child: Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.style_outlined,
-                                        size: 44,
-                                        color: Colors.black.withOpacity(0.25),
-                                      ),
-                                      const SizedBox(height: 10),
-                                      Text(
-                                        '还没有内容',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w800,
-                                              color: Colors.black87,
+                          )
+                        : _items.isEmpty
+                        ? SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 48),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.style_outlined,
+                                      size: 44,
+                                      color: Colors.black.withOpacity(0.25),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      '还没有内容',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.black87,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '点击右下角 + 号开始记录第一条内容。',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                            color: Colors.black.withOpacity(
+                                              0.55,
                                             ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        '点击右下角 + 号开始记录第一条内容。',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.copyWith(
-                                              color: Colors.black
-                                                  .withOpacity(0.55),
-                                              height: 1.4,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
+                                            height: 1.4,
+                                          ),
+                                    ),
+                                  ],
                                 ),
+                              ),
                             ),
-                            )
-                          : SliverMasonryGrid.count(
-                              crossAxisCount: 2,
-                              mainAxisSpacing: 12,
-                              crossAxisSpacing: 12,
-                              childCount: _items.length,
-                              itemBuilder: (context, index) {
-                                final item = _items[index];
-                                if (item is MemoryCard) {
-                                  final card = item;
-                                  return GestureDetector(
-                                    onLongPress: () =>
+                          )
+                        : SliverMasonryGrid.count(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childCount: _items.length,
+                            itemBuilder: (context, index) {
+                              final item = _items[index];
+                              if (item is MemoryCard) {
+                                final card = item;
+                                return GestureDetector(
+                                  onLongPress: () =>
+                                      _maybeDeleteCard(context, item),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: MemoryCardWaterfallItem(
+                                    card: card,
+                                    estimateReadingMinutes:
+                                        _estimateReadingMinutes,
+                                    onTap: () {
+                                      Navigator.of(context)
+                                          .push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  PreviewMemoryCardPage(
+                                                    card: card,
+                                                    onDelete: () =>
+                                                        _maybeDeleteCard(
+                                                          context,
+                                                          item,
+                                                        ),
+                                                  ),
+                                            ),
+                                          )
+                                          .then((_) => _fetchHomeData());
+                                    },
+                                  ),
+                                );
+                              }
+                              if (item is StoryCard) {
+                                final card = item;
+                                return GestureDetector(
+                                  onLongPress: () =>
+                                      _maybeDeleteCard(context, item),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: StoryCardWaterfallItem(
+                                    card: card,
+                                    onDelete: () =>
                                         _maybeDeleteCard(context, item),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: MemoryCardWaterfallItem(
-                                      card: card,
-                                      estimateReadingMinutes:
-                                          _estimateReadingMinutes,
-                                      onTap: () {
-                                        Navigator.of(context)
-                                            .push(
-                                          MaterialPageRoute(
-                                            builder: (_) =>
-                                                PreviewMemoryCardPage(
-                                                    card: card),
-                                          ),
-                                        )
-                                            .then((_) => _fetchHomeData());
-                                      },
-                                    ),
-                                  );
-                                }
-                                if (item is StoryCard) {
-                                  final card = item;
-                                  return GestureDetector(
-                                    onLongPress: () =>
-                                        _maybeDeleteCard(context, item),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: StoryCardWaterfallItem(
-                                      card: card,
-                                    ),
-                                  );
-                                }
-                                if (item is LocationCard) {
-                                  final locationCard = item;
-                                  return GestureDetector(
-                                    onLongPress: () =>
-                                        _maybeDeleteCard(context, item),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: LocationCardWaterfallItem(
-                                      locationCard: locationCard,
-                                      onTap: () {
-                                        Navigator.of(context)
-                                            .push(
-                                          MaterialPageRoute<void>(
-                                            builder: (_) =>
-                                                PreviewLocationCardPage(
-                                                    locationCard:
-                                                        locationCard),
-                                          ),
-                                        )
-                                            .then((_) => _fetchHomeData());
-                                      },
-                                    ),
-                                  );
-                                }
-                                return const SizedBox.shrink();
-                              },
-                            ),
-                ),
-                const SliverToBoxAdapter(child: SizedBox(height: 120)),
-              ],
-            ),
-            // Liquid glass header overlay
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: _LiquidGlassHeader(onSettings: _openSettings),
-            ),
-            // Liquid glass bottom overlay（与 header 渐变方向相反）
-            const Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: _LiquidGlassBottom(),
-            ),
-            // Floating action button with liquid glass effect.
-            Positioned(
-              right: 20,
-              bottom: 96, // 留出底部玻璃 TabBar 的空间，避免遮挡
-              child: _GlassFab(
-                onPressed: () => _showAddBottomSheet(
-                  context,
-                  onMemoryCardsChanged: _fetchHomeData,
+                                  ),
+                                );
+                              }
+                              if (item is LocationCard) {
+                                final locationCard = item;
+                                return GestureDetector(
+                                  onLongPress: () =>
+                                      _maybeDeleteCard(context, item),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: LocationCardWaterfallItem(
+                                    locationCard: locationCard,
+                                    onTap: () {
+                                      Navigator.of(context)
+                                          .push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  PreviewLocationCardPage(
+                                                    locationCard: locationCard,
+                                                    onDelete: () =>
+                                                        _maybeDeleteCard(
+                                                          context,
+                                                          item,
+                                                        ),
+                                                  ),
+                                            ),
+                                          )
+                                          .then((_) => _fetchHomeData());
+                                    },
+                                  ),
+                                );
+                              }
+                              return const SizedBox.shrink();
+                            },
+                          ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 120)),
+                ],
+              ),
+              // Liquid glass header overlay
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: _LiquidGlassHeader(onSettings: _openSettings),
+              ),
+              // Liquid glass bottom overlay（与 header 渐变方向相反）
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _LiquidGlassBottom(),
+              ),
+              // Floating action button with liquid glass effect.
+              Positioned(
+                right: 20,
+                bottom: 96, // 留出底部玻璃 TabBar 的空间，避免遮挡
+                child: _GlassFab(
+                  onPressed: () => _showAddBottomSheet(
+                    context,
+                    onMemoryCardsChanged: _fetchHomeData,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
         ),
       ),
     );
@@ -532,10 +543,7 @@ class _GlassFab extends StatelessWidget {
                   ),
                 ],
               ),
-              child: Icon(
-                Icons.add,
-                color: Colors.black.withOpacity(0.75),
-              ),
+              child: Icon(Icons.add, color: Colors.black.withOpacity(0.75)),
             ),
           ),
         ),
@@ -562,7 +570,7 @@ class _LiquidGlassHeader extends StatelessWidget {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [Colors.black, Colors.black, Colors.transparent],
-            stops: [0.0, 0.65, 1.0], 
+            stops: [0.0, 0.65, 1.0],
           ).createShader(bounds);
         },
         blendMode: BlendMode.dstIn,
@@ -671,9 +679,8 @@ void _showAddBottomSheet(
                     children: [
                       Text(
                         '添加内容',
-                        style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+                        style: Theme.of(sheetContext).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       IconButton(
                         icon: Icon(
@@ -688,8 +695,8 @@ void _showAddBottomSheet(
                   Text(
                     '选择你想记录的方式，让回忆落地成卡片。',
                     style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
-                          color: Colors.black.withOpacity(0.65),
-                        ),
+                      color: Colors.black.withOpacity(0.65),
+                    ),
                   ),
                   const SizedBox(height: 16),
                   _BottomSheetActionTile(
@@ -732,8 +739,9 @@ void _showAddBottomSheet(
                     description: '带“附近”标签的全景图位置卡片。',
                     onTap: () async {
                       Navigator.of(sheetContext).pop();
-                      final result = await Navigator.of(rootContext)
-                          .push<bool>(buildAddLocationCardRoute<bool>());
+                      final result = await Navigator.of(
+                        rootContext,
+                      ).push<bool>(buildAddLocationCardRoute<bool>());
                       if (result == true) {
                         await onMemoryCardsChanged();
                       }
@@ -772,10 +780,7 @@ class _BottomSheetActionTile extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(18),
           color: Colors.white.withOpacity(0.14),
-          border: Border.all(
-            color: Colors.white.withOpacity(0.45),
-            width: 0.9,
-          ),
+          border: Border.all(color: Colors.white.withOpacity(0.45), width: 0.9),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
@@ -801,15 +806,15 @@ class _BottomSheetActionTile extends StatelessWidget {
                   Text(
                     label,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     description,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.black.withOpacity(0.6),
-                        ),
+                      color: Colors.black.withOpacity(0.6),
+                    ),
                   ),
                 ],
               ),
@@ -838,44 +843,44 @@ class _LiquidGlassBottom extends StatelessWidget {
       padding: EdgeInsets.only(bottom: bottomInset),
       child: ClipRect(
         child: ShaderMask(
-        shaderCallback: (bounds) {
-          return const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.transparent, Colors.black, Colors.black],
-            stops: [0.0, 0.35, 1.0],
-          ).createShader(bounds);
-        },
-        blendMode: BlendMode.dstIn,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: _kGlassBackdropBlur,
-            sigmaY: _kGlassBackdropBlur,
-          ),
-          child: Container(
-            height: fadeHeight,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.white.withValues(alpha: 0.0),
-                  Colors.white.withValues(alpha: 0.12),
-                  Colors.white.withValues(alpha: 0.20),
-                ],
-                stops: const [0.0, 0.45, 1.0],
-              ),
-              border: Border(
-                top: BorderSide(
-                  color: Colors.white.withValues(alpha: 0.3),
-                  width: 0.5,
+          shaderCallback: (bounds) {
+            return const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.transparent, Colors.black, Colors.black],
+              stops: [0.0, 0.35, 1.0],
+            ).createShader(bounds);
+          },
+          blendMode: BlendMode.dstIn,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: _kGlassBackdropBlur,
+              sigmaY: _kGlassBackdropBlur,
+            ),
+            child: Container(
+              height: fadeHeight,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.0),
+                    Colors.white.withValues(alpha: 0.12),
+                    Colors.white.withValues(alpha: 0.20),
+                  ],
+                  stops: const [0.0, 0.45, 1.0],
+                ),
+                border: Border(
+                  top: BorderSide(
+                    color: Colors.white.withValues(alpha: 0.3),
+                    width: 0.5,
+                  ),
                 ),
               ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -903,12 +908,13 @@ class MemoryCardWaterfallItem extends StatelessWidget {
     final meta = '$minutes min · 回忆';
     final raw = card.content.trim();
     final excerpt = raw.length <= 200 ? raw : '${raw.substring(0, 200)}…';
-    final metaLine =
-        card.imagePaths.isNotEmpty ? '$meta · 含配图' : meta;
+    final metaLine = card.imagePaths.isNotEmpty ? '$meta · 含配图' : meta;
     final body = excerpt.isEmpty ? metaLine : '$metaLine\n\n$excerpt';
-    
+
     // 🚨 核心修复：如果后端返回的是相对路径，手动拼上 api.base
-    String imageRef = card.imagePaths.isNotEmpty ? card.imagePaths.first.trim() : '';
+    String imageRef = card.imagePaths.isNotEmpty
+        ? card.imagePaths.first.trim()
+        : '';
     if (imageRef.startsWith('/')) {
       imageRef = '${api.base}$imageRef';
     }
@@ -923,12 +929,10 @@ class MemoryCardWaterfallItem extends StatelessWidget {
 }
 
 class StoryCardWaterfallItem extends StatelessWidget {
-  const StoryCardWaterfallItem({
-    super.key,
-    required this.card,
-  });
+  const StoryCardWaterfallItem({super.key, required this.card, this.onDelete});
 
   final StoryCard card;
+  final Future<bool> Function()? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -943,14 +947,12 @@ class StoryCardWaterfallItem extends StatelessWidget {
 
     final minutes = card.readingMinutes <= 0 ? 1 : card.readingMinutes;
     final meta = '$minutes min · 故事';
-    final displayTitle = card.title.trim().isEmpty
-        ? '无题故事'
-        : card.title.trim();
+    final displayTitle = card.title.trim().isEmpty ? '无题故事' : card.title.trim();
 
     void openDetail() {
       Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => PreviewStoryCardPage(card: card),
+          builder: (_) => PreviewStoryCardPage(card: card, onDelete: onDelete),
         ),
       );
     }
@@ -986,8 +988,9 @@ class LocationCardWaterfallItem extends StatelessWidget {
     final meta = locationCard.pointCount <= 0
         ? '行程'
         : '${locationCard.pointCount} 个打卡点 · 行程';
-    final displayTitle =
-        locationCard.title.trim().isEmpty ? '未命名行程' : locationCard.title.trim();
+    final displayTitle = locationCard.title.trim().isEmpty
+        ? '未命名行程'
+        : locationCard.title.trim();
 
     return _GlassLocationCard(
       title: displayTitle,
@@ -996,7 +999,7 @@ class LocationCardWaterfallItem extends StatelessWidget {
       onTap: onTap,
       showPlayOverlay: false,
       // 🚨 核心修复：直接设为 null 彻底禁用 Hero 动画，解决重复 tag 崩溃问题
-      heroTag: null, 
+      heroTag: null,
     );
   }
 }
@@ -1026,10 +1029,7 @@ class _GlassStoryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          AspectRatio(
-            aspectRatio: 1,
-            child: _glassStoryCover(url),
-          ),
+          AspectRatio(aspectRatio: 1, child: _glassStoryCover(url)),
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -1105,13 +1105,16 @@ class _GlassMemoryCardState extends State<_GlassMemoryCard> {
       return;
     }
     ImageProvider? provider;
-    
-    if (ref.startsWith('http://') || ref.startsWith('https://') || ref.startsWith('data:image') || kIsWeb) {
+
+    if (ref.startsWith('http://') ||
+        ref.startsWith('https://') ||
+        ref.startsWith('data:image') ||
+        kIsWeb) {
       provider = NetworkImage(ref);
     } else {
       provider = FileImage(File(ref));
     }
-    
+
     try {
       final gen = await PaletteGenerator.fromImageProvider(
         provider,
@@ -1152,7 +1155,9 @@ class _GlassMemoryCardState extends State<_GlassMemoryCard> {
 
   @override
   Widget build(BuildContext context) {
-    final displayTitle = widget.title.trim().isEmpty ? '无题' : widget.title.trim();
+    final displayTitle = widget.title.trim().isEmpty
+        ? '无题'
+        : widget.title.trim();
     final hasPhotoTint = _seedFromPalette() != null;
 
     return _GlassCardWrapper(
@@ -1242,8 +1247,11 @@ Widget _glassMemoryCover(String ref) {
       child: const Icon(Icons.image_outlined, size: 48, color: Colors.white54),
     );
   }
-  
-  if (ref.startsWith('http://') || ref.startsWith('https://') || ref.startsWith('data:image') || kIsWeb) {
+
+  if (ref.startsWith('http://') ||
+      ref.startsWith('https://') ||
+      ref.startsWith('data:image') ||
+      kIsWeb) {
     return Image.network(
       ref,
       fit: BoxFit.cover,
@@ -1254,7 +1262,7 @@ Widget _glassMemoryCover(String ref) {
       ),
     );
   }
-  
+
   return Image.file(
     File(ref),
     fit: BoxFit.cover,
@@ -1311,10 +1319,7 @@ class _GlassLocationCard extends StatelessWidget {
     if (heroTag != null) {
       imageLayer = Hero(
         tag: heroTag!,
-        child: Material(
-          color: Colors.transparent,
-          child: imageLayer,
-        ),
+        child: Material(color: Colors.transparent, child: imageLayer),
       );
     }
 

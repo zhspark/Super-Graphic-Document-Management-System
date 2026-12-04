@@ -83,11 +83,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
       final id = _photoId(item);
       final url = _photoUrl(api, item);
       if (id == null || url == null || url.isEmpty) continue;
-      out.add({
-        ...item,
-        'id': id,
-        'url': url,
-      });
+      out.add({...item, 'id': id, 'url': url});
     }
     return out;
   }
@@ -188,7 +184,8 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   Future<void> _deleteSelected() async {
     if (_selectedIds.isEmpty) return;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed =
+        await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('删除照片'),
@@ -211,17 +208,60 @@ class _AllPhotosViewState extends State<AllPhotosView> {
 
     final api = context.read<ApiClient>();
 
-    // 简单串行删除，数量一般不会太大；后续可按需优化为并行。
+    var failed = 0;
     for (final id in _selectedIds.toList()) {
       try {
         await api.delete('/api/photos/$id');
       } catch (_) {
-        // 单张删除失败不阻断整个批次，如有需要可在此处弹出提示。
+        failed++;
       }
     }
 
     _clearSelection(); // 内部会触发 _notifySelectionModeChanged
     _reload();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(failed == 0 ? '照片已删除' : '删除完成，$failed 张照片删除失败')),
+      );
+    }
+  }
+
+  Future<void> _deletePhoto(int id) async {
+    final confirmed =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('删除照片'),
+            content: const Text('删除后会从 MemoirScore 图库移除，且无法恢复。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton.tonal(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('删除'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed || !mounted) return;
+
+    try {
+      await context.read<ApiClient>().delete('/api/photos/$id');
+      if (!mounted) return;
+      if (_selectedIds.contains(id)) _clearSelection();
+      _reload();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('照片已删除')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('删除失败：$error')));
+    }
   }
 
   @override
@@ -255,15 +295,11 @@ class _AllPhotosViewState extends State<AllPhotosView> {
         final normalizedPhotos = _normalizePhotoItems(api, photos);
 
         if (photos.isEmpty) {
-          return const Center(
-            child: Text('还没有照片，请点击右下角 + 添加。'),
-          );
+          return const Center(child: Text('还没有照片，请点击右下角 + 添加。'));
         }
 
         if (normalizedPhotos.isEmpty) {
-          return const Center(
-            child: Text('暂无可展示图片'),
-          );
+          return const Center(child: Text('暂无可展示图片'));
         }
 
         // 仅在“人物”模式下，根据返回的照片列表收集所有人物名称，用于顶部头像滚动条。
@@ -271,7 +307,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
         if (widget.sortMode == LibrarySortMode.people) {
           final namesSet = <String>{};
           for (final raw in normalizedPhotos) {
-            final item = raw as Map<String, dynamic>;
+            final item = raw;
             final List<dynamic> rawNames =
                 (item['person_names'] as List<dynamic>? ?? []);
             for (final n in rawNames) {
@@ -304,9 +340,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                 onPersonTapped: _togglePersonFilter,
               ),
             const SizedBox(height: 8),
-            Expanded(
-              child: _buildPhotoGrid(api, normalizedPhotos),
-            ),
+            Expanded(child: _buildPhotoGrid(api, normalizedPhotos)),
           ],
         );
       },
@@ -314,7 +348,10 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   }
 
   /// 时间模式：时间轴 + 月/日标题 + 照片网格 + 玻璃卡片。
-  Widget _buildTimeTimelineView(ApiClient api, List<Map<String, dynamic>> photos) {
+  Widget _buildTimeTimelineView(
+    ApiClient api,
+    List<Map<String, dynamic>> photos,
+  ) {
     final sections = _buildTimeSections(api, photos);
 
     return GestureDetector(
@@ -323,7 +360,10 @@ class _AllPhotosViewState extends State<AllPhotosView> {
       },
       onScaleUpdate: (details) {
         if (details.pointerCount < 2) return;
-        final nextCount = (_timeScaleStartCount / details.scale).round().clamp(2, 5);
+        final nextCount = (_timeScaleStartCount / details.scale).round().clamp(
+          2,
+          5,
+        );
         if (nextCount != _timeGridCrossAxisCount) {
           setState(() {
             _timeGridCrossAxisCount = nextCount;
@@ -366,15 +406,17 @@ class _AllPhotosViewState extends State<AllPhotosView> {
           maxChildSize: 0.95,
           builder: (context, scrollController) {
             return ClipRRect(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(36)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(36),
+              ),
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
                 child: Container(
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.25),
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(36)),
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(36),
+                    ),
                     border: Border(
                       top: BorderSide(
                         color: Colors.white.withValues(alpha: 0.8),
@@ -388,11 +430,9 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                     },
                     onScaleUpdate: (details) {
                       if (details.pointerCount < 2) return;
-                      final nextCount =
-                          (_timeScaleStartCount / details.scale).round().clamp(
-                                2,
-                                5,
-                              );
+                      final nextCount = (_timeScaleStartCount / details.scale)
+                          .round()
+                          .clamp(2, 5);
                       if (nextCount != _timeGridCrossAxisCount) {
                         setState(() {
                           _timeGridCrossAxisCount = nextCount;
@@ -414,7 +454,10 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   }
 
   /// 将照片按 taken_at(回退 created_at) 的 月 -> 日 分组，用于时间轴展示。
-  List<_MonthSection> _buildTimeSections(ApiClient api, List<Map<String, dynamic>> photos) {
+  List<_MonthSection> _buildTimeSections(
+    ApiClient api,
+    List<Map<String, dynamic>> photos,
+  ) {
     final map = <String, Map<String, List<Map<String, dynamic>>>>{};
     int fallbackDay = 0;
     for (final p in photos) {
@@ -468,7 +511,9 @@ class _AllPhotosViewState extends State<AllPhotosView> {
     }).toList();
   }
 
-  List<_LocationSection> _buildLocationSections(List<Map<String, dynamic>> photos) {
+  List<_LocationSection> _buildLocationSections(
+    List<Map<String, dynamic>> photos,
+  ) {
     final grouped = <String, List<Map<String, dynamic>>>{};
     for (final item in photos) {
       final raw = (item['location'] ?? '').toString().trim();
@@ -532,6 +577,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
               selectionMode: _selectionMode,
               onEnterSelection: _enterSelectionMode,
               onToggleSelection: _toggleSelection,
+              onDeletePhoto: _deletePhoto,
             ),
           ),
         );
@@ -600,6 +646,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
             selectionMode: _selectionMode,
             onEnterSelection: _enterSelectionMode,
             onToggleSelection: _toggleSelection,
+            onDeletePhoto: _deletePhoto,
           ),
         ),
       );
@@ -623,10 +670,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   }
 
   /// 通用的照片网格 + 选择操作条布局（时间 / 人物模式使用）。
-  Widget _buildPhotoGrid(
-    ApiClient api,
-    List<dynamic> photos,
-  ) {
+  Widget _buildPhotoGrid(ApiClient api, List<dynamic> photos) {
     return Stack(
       children: [
         GridView.builder(
@@ -714,6 +758,14 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                         ),
                       ),
                     ),
+                  if (!_selectionMode)
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: _PhotoDeleteButton(
+                        onPressed: () => _deletePhoto(id),
+                      ),
+                    ),
                 ],
               ),
             );
@@ -774,6 +826,7 @@ class _TimelineDayRow extends StatelessWidget {
     required this.selectionMode,
     required this.onEnterSelection,
     required this.onToggleSelection,
+    required this.onDeletePhoto,
   });
 
   final String dayLabel;
@@ -786,6 +839,7 @@ class _TimelineDayRow extends StatelessWidget {
   final bool selectionMode;
   final ValueChanged<int> onEnterSelection;
   final ValueChanged<int> onToggleSelection;
+  final ValueChanged<int> onDeletePhoto;
 
   @override
   Widget build(BuildContext context) {
@@ -836,7 +890,10 @@ class _TimelineDayRow extends StatelessWidget {
                     LiquidGlassContainer(
                       borderRadius: 8,
                       blurSigma: 10,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
                       child: Text(
                         dayLabel,
                         style: TextStyle(
@@ -862,7 +919,10 @@ class _TimelineDayRow extends StatelessWidget {
                         final item = photos[index];
                         final id = item['id'] as int?;
                         final url = item['url'] as String?;
-                        if (id == null || id <= 0 || url == null || url.isEmpty) {
+                        if (id == null ||
+                            id <= 0 ||
+                            url == null ||
+                            url.isEmpty) {
                           return const SizedBox.shrink();
                         }
                         final selected = selectedIds.contains(id);
@@ -877,6 +937,7 @@ class _TimelineDayRow extends StatelessWidget {
                             url: url,
                             selected: selected,
                             selectionMode: selectionMode,
+                            onDelete: () => onDeletePhoto(id),
                           ),
                         );
                       },
@@ -899,11 +960,13 @@ class _TimePhotoTile extends StatelessWidget {
     required this.url,
     required this.selected,
     required this.selectionMode,
+    required this.onDelete,
   });
 
   final String url;
   final bool selected;
   final bool selectionMode;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -928,7 +991,9 @@ class _TimePhotoTile extends StatelessWidget {
           height: 32,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(12)),
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(12),
+              ),
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -954,9 +1019,39 @@ class _TimePhotoTile extends StatelessWidget {
               ),
             ),
           ),
+        if (!selectionMode)
+          Positioned(
+            top: 5,
+            right: 5,
+            child: _PhotoDeleteButton(onPressed: onDelete),
+          ),
       ],
     );
   }
+}
+
+class _PhotoDeleteButton extends StatelessWidget {
+  const _PhotoDeleteButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.black54,
+    shape: const CircleBorder(),
+    child: InkWell(
+      onTap: onPressed,
+      customBorder: const CircleBorder(),
+      child: const Padding(
+        padding: EdgeInsets.all(6),
+        child: Icon(
+          Icons.delete_outline_rounded,
+          color: Colors.white,
+          size: 17,
+        ),
+      ),
+    ),
+  );
 }
 
 /// 底部「Highlight Cards」区域：玻璃质感 AI 时序 + July Stories。
@@ -966,10 +1061,7 @@ class _HighlightCardsSection extends StatelessWidget {
   final ApiClient api;
   final List<dynamic> photos;
 
-  static Widget _glassCard({
-    required Widget child,
-    EdgeInsets? padding,
-  }) {
+  static Widget _glassCard({required Widget child, EdgeInsets? padding}) {
     return LiquidGlassContainer(
       borderRadius: 20,
       padding: padding ?? const EdgeInsets.all(16),
@@ -979,18 +1071,22 @@ class _HighlightCardsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sampleUrls = photos.take(6).map((p) {
-      final item = p as Map<String, dynamic>;
-      final rawUrl = item['url'];
-      if (rawUrl is String && rawUrl.trim().isNotEmpty) {
-        final u = rawUrl.trim();
-        if (u.startsWith('http://') || u.startsWith('https://')) {
-          return u;
-        }
-        return '${api.base}${u.startsWith('/') ? '' : '/'}$u';
-      }
-      return '';
-    }).where((u) => u.isNotEmpty).toList();
+    final sampleUrls = photos
+        .take(6)
+        .map((p) {
+          final item = p as Map<String, dynamic>;
+          final rawUrl = item['url'];
+          if (rawUrl is String && rawUrl.trim().isNotEmpty) {
+            final u = rawUrl.trim();
+            if (u.startsWith('http://') || u.startsWith('https://')) {
+              return u;
+            }
+            return '${api.base}${u.startsWith('/') ? '' : '/'}$u';
+          }
+          return '';
+        })
+        .where((u) => u.isNotEmpty)
+        .toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1077,12 +1173,35 @@ class _HighlightCardsSection extends StatelessWidget {
                         alignment: Alignment.center,
                         children: [
                           if (sampleUrls.isNotEmpty) ...[
-                            Positioned(left: 0, right: 8, top: 4, bottom: 4,
-                              child: _StackedCardImage(url: sampleUrls[0])),
-                            Positioned(left: 4, right: 4, top: 2, bottom: 6,
-                              child: _StackedCardImage(url: sampleUrls.length > 1 ? sampleUrls[1] : sampleUrls[0])),
-                            Positioned(left: 8, right: 0, top: 0, bottom: 8,
-                              child: _StackedCardImage(url: sampleUrls.length > 2 ? sampleUrls[2] : sampleUrls[0])),
+                            Positioned(
+                              left: 0,
+                              right: 8,
+                              top: 4,
+                              bottom: 4,
+                              child: _StackedCardImage(url: sampleUrls[0]),
+                            ),
+                            Positioned(
+                              left: 4,
+                              right: 4,
+                              top: 2,
+                              bottom: 6,
+                              child: _StackedCardImage(
+                                url: sampleUrls.length > 1
+                                    ? sampleUrls[1]
+                                    : sampleUrls[0],
+                              ),
+                            ),
+                            Positioned(
+                              left: 8,
+                              right: 0,
+                              top: 0,
+                              bottom: 8,
+                              child: _StackedCardImage(
+                                url: sampleUrls.length > 2
+                                    ? sampleUrls[2]
+                                    : sampleUrls[0],
+                              ),
+                            ),
                           ],
                         ],
                       ),
@@ -1222,9 +1341,7 @@ class _SelectionBar extends StatelessWidget {
             const Spacer(),
             TextButton(
               onPressed: onClear,
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.black54,
-              ),
+              style: TextButton.styleFrom(foregroundColor: Colors.black54),
               child: const Text('取消'),
             ),
             const SizedBox(width: 4),
@@ -1290,8 +1407,9 @@ class _PersonChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final displayLetter =
-        name.isNotEmpty ? name.characters.first.toUpperCase() : '?';
+    final displayLetter = name.isNotEmpty
+        ? name.characters.first.toUpperCase()
+        : '?';
 
     return Padding(
       padding: const EdgeInsets.only(right: 6),
@@ -1320,10 +1438,7 @@ class _PersonChip extends StatelessWidget {
                 backgroundColor: Colors.white24,
                 child: Text(
                   displayLetter,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    color: Colors.white,
-                  ),
+                  style: const TextStyle(fontSize: 10, color: Colors.white),
                 ),
               ),
               const SizedBox(width: 4),
@@ -1378,10 +1493,7 @@ class _PersonAvatarRow extends StatelessWidget {
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: const Color(0x99FFFFFF),
-                width: 1.0,
-              ),
+              border: Border.all(color: const Color(0x99FFFFFF), width: 1.0),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.05),
@@ -1471,8 +1583,9 @@ class _PersonAvatarItem extends StatelessWidget {
     final double size = 64;
     final theme = Theme.of(context);
     final Color glassyBase = Colors.white.withValues(alpha: 0.15);
-    final Color glassyActive =
-        theme.colorScheme.primary.withValues(alpha: 0.35);
+    final Color glassyActive = theme.colorScheme.primary.withValues(
+      alpha: 0.35,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(right: 12),
@@ -1500,8 +1613,7 @@ class _PersonAvatarItem extends StatelessWidget {
                         : Colors.black.withValues(alpha: 0.05),
                     blurRadius: selected ? 22 : 15,
                     spreadRadius: selected ? 1 : 0,
-                    offset:
-                        selected ? const Offset(0, 0) : const Offset(0, 4),
+                    offset: selected ? const Offset(0, 0) : const Offset(0, 4),
                   ),
                 ],
               ),
@@ -1550,10 +1662,7 @@ class _AddPersonAvatarItem extends StatelessWidget {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: baseBackground,
-              border: Border.all(
-                color: const Color(0x99FFFFFF),
-                width: 1,
-              ),
+              border: Border.all(color: const Color(0x99FFFFFF), width: 1),
               boxShadow: [
                 BoxShadow(
                   color: accent.withValues(alpha: 0.18),
@@ -1563,17 +1672,10 @@ class _AddPersonAvatarItem extends StatelessWidget {
                 ),
               ],
             ),
-            child: Center(
-              child: Icon(
-                Icons.add,
-                size: 26,
-                color: accent,
-              ),
-            ),
+            child: Center(child: Icon(Icons.add, size: 26, color: accent)),
           ),
         ),
       ),
     );
   }
 }
-

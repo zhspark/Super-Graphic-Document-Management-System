@@ -13,6 +13,7 @@ python-multipart
 PyInstaller
 setuptools<81
 httpx
+imageio-ffmpeg
 pymongo
 SQLAlchemy
 sqlmodel
