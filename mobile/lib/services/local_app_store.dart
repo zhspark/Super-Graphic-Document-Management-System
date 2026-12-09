@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 class LocalAppStore {
   static const _apiBaseUrlKey = 'apiBaseUrl';
   static const _homeSnapshotKey = 'homeSnapshot';
+  static const _personalityKey = 'assistantPersonality';
 
   Map<String, dynamic> _data = <String, dynamic>{};
   Future<void>? _initializing;
@@ -78,6 +79,15 @@ class LocalAppStore {
 
   Future<void> saveApiBaseUrl(String value) =>
       _setValue(_apiBaseUrlKey, value);
+
+  Future<String?> readAssistantPersonality() async {
+    await initialize();
+    final value = _data[_personalityKey];
+    return value is String ? value : null;
+  }
+
+  Future<void> saveAssistantPersonality(String value) =>
+      _setValue(_personalityKey, value);
 
   Future<Map<String, dynamic>?> readHomeSnapshot() async {
     await initialize();

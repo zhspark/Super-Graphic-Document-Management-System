@@ -2,8 +2,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'app_theme.dart';
+
 /// 与波浪层底同一浅灰白，用于 AppBar 等与页面背景对齐的纯色。
-const Color kCompoWavePageBase = Color(0xFFFAFAFC);
+const Color kCompoWavePageBase = AppTheme.canvas;
 
 class CompoWaveBackground extends StatefulWidget {
   final Widget child;
@@ -90,9 +92,9 @@ class _CompoWavePainter extends CustomPainter {
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 16);
 
     final waveColors = [
-      const Color(0xFFE0F2FE).withValues(alpha: 0.5),
-      const Color(0xFFBAE6FD).withValues(alpha: 0.35),
-      const Color(0xFF7DD3FC).withValues(alpha: 0.2),
+      const Color(0xFFE4EFFA).withValues(alpha: 0.42),
+      const Color(0xFFD2E6F7).withValues(alpha: 0.28),
+      const Color(0xFFBBD9F3).withValues(alpha: 0.16),
     ];
 
     for (var i = 0; i < 3; i++) {

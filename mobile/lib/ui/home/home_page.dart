@@ -19,13 +19,14 @@ import '../../models/story_card.dart';
 import '../../models/location_card.dart';
 import 'preview_location_card_page.dart';
 import 'preview_story_card_page.dart';
+import '../app_theme.dart';
 import '../compo_wave_background.dart';
 
 /// 首页液态玻璃 [BackdropFilter] 统一模糊半径（sigma）。
-const double _kGlassBackdropBlur = 18.0;
+const double _kGlassBackdropBlur = AppTheme.glassBlur;
 
-/// 顶部标题区「乳白」底色（与渐变透明度相乘）。
-const Color _kMilkyHeaderBase = Color(0xFFF7F5F2);
+/// 顶部标题区底色。
+const Color _kMilkyHeaderBase = AppTheme.canvas;
 
 class _GlassCardWrapper extends StatelessWidget {
   const _GlassCardWrapper({required this.child, this.onTap});
@@ -35,7 +36,7 @@ class _GlassCardWrapper extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const radius = 8.0;
+    const radius = 14.0;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -44,14 +45,7 @@ class _GlassCardWrapper extends StatelessWidget {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(radius),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.12),
-                blurRadius: 32,
-                spreadRadius: -5,
-                offset: const Offset(0, 10),
-              ),
-            ],
+            boxShadow: AppTheme.softShadow,
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(radius),
@@ -67,13 +61,13 @@ class _GlassCardWrapper extends StatelessWidget {
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                     colors: [
-                      Colors.white.withValues(alpha: 0.12),
-                      Colors.white.withValues(alpha: 0.04),
+                      Colors.white.withValues(alpha: 0.72),
+                      Colors.white.withValues(alpha: 0.45),
                     ],
                   ),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.3),
-                    width: 0.5,
+                    color: AppTheme.line,
+                    width: 0.75,
                   ),
                 ),
                 child: child,
@@ -490,7 +484,7 @@ class _HomePageState extends State<HomePage> {
               // Floating action button with liquid glass effect.
               Positioned(
                 right: 20,
-                bottom: 96, // 留出底部玻璃 TabBar 的空间，避免遮挡
+                bottom: AppTheme.floatingAboveNavBottom(context),
                 child: _GlassFab(
                   onPressed: () => _showAddBottomSheet(
                     context,
@@ -513,8 +507,7 @@ class _GlassFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(24),
+    return ClipOval(
       child: BackdropFilter(
         filter: ImageFilter.blur(
           sigmaX: _kGlassBackdropBlur,
@@ -524,26 +517,20 @@ class _GlassFab extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onPressed,
-            borderRadius: BorderRadius.circular(24),
+            customBorder: const CircleBorder(),
             child: Container(
-              width: 56,
-              height: 56,
+              width: 52,
+              height: 52,
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(24),
+                color: AppTheme.surfaceFrosted,
+                shape: BoxShape.circle,
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.3),
-                  width: 0.5,
+                  color: AppTheme.line,
+                  width: 0.75,
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
-                    blurRadius: 16,
-                    offset: const Offset(0, 10),
-                  ),
-                ],
+                boxShadow: AppTheme.softShadow,
               ),
-              child: Icon(Icons.add, color: Colors.black.withOpacity(0.75)),
+              child: const Icon(Icons.add, color: AppTheme.ink, size: 24),
             ),
           ),
         ),
@@ -610,14 +597,31 @@ class _LiquidGlassHeader extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Text(
-                          '映迹',
-                          style: theme.textTheme.headlineMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.5,
-                            color: Colors.black87,
-                          ),
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.asset(
+                                'assets/app_logo.png',
+                                width: 28,
+                                height: 28,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink(),
+                              ),
+                            ),
+                            const SizedBox(width: 9),
+                            Text(
+                              '映迹',
+                              style: theme.textTheme.headlineMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.5,
+                                color: AppTheme.ink,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       CupertinoButton(
@@ -663,12 +667,13 @@ void _showAddBottomSheet(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.15),
+                color: AppTheme.surfaceFrosted,
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.3),
-                  width: 0.5,
+                  color: AppTheme.line,
+                  width: 0.75,
                 ),
+                boxShadow: AppTheme.softShadow,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -773,14 +778,14 @@ class _BottomSheetActionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(14),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          color: Colors.white.withOpacity(0.14),
-          border: Border.all(color: Colors.white.withOpacity(0.45), width: 0.9),
+          borderRadius: BorderRadius.circular(14),
+          color: AppTheme.surfaceSoft,
+          border: Border.all(color: AppTheme.line, width: 0.75),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
@@ -790,12 +795,13 @@ class _BottomSheetActionTile extends StatelessWidget {
               height: 34,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Colors.white.withOpacity(0.28),
+                color: AppTheme.surface,
+                border: Border.all(color: AppTheme.line, width: 0.75),
               ),
               child: Icon(
                 icon,
-                size: 20,
-                color: Colors.black.withOpacity(0.75),
+                size: 18,
+                color: AppTheme.ink,
               ),
             ),
             const SizedBox(width: 12),
@@ -806,23 +812,24 @@ class _BottomSheetActionTile extends StatelessWidget {
                   Text(
                     label,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.ink,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     description,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.black.withOpacity(0.6),
+                      color: AppTheme.muted,
                     ),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
+            const Icon(
               Icons.chevron_right_rounded,
-              color: Colors.black.withOpacity(0.35),
+              color: AppTheme.subtle,
             ),
           ],
         ),

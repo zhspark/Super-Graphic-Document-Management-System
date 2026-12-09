@@ -155,6 +155,27 @@ def extract_location_name(mongo_doc: Optional[Dict[str, Any]]) -> Optional[str]:
     return str(name)
 
 
+def extract_location_geo(mongo_doc: Optional[Dict[str, Any]]) -> tuple[Optional[float], Optional[float]]:
+    """Return (latitude, longitude) from img_location.geo if present."""
+    if mongo_doc is None:
+        return (None, None)
+    loc = mongo_doc.get("img_location", None)
+    if not isinstance(loc, dict):
+        return (None, None)
+    geo = loc.get("geo", None)
+    if not isinstance(geo, dict):
+        return (None, None)
+    coords = geo.get("coordinates", None)
+    if isinstance(coords, list) and len(coords) >= 2:
+        try:
+            lng = float(coords[0])
+            lat = float(coords[1])
+            return (lat, lng)
+        except (TypeError, ValueError):
+            return (None, None)
+    return (None, None)
+
+
 def patch_enhanced(
     *,
     img_id: int,
@@ -191,8 +212,27 @@ def patch_enhanced(
         set_ops["img_people"] = [str(x) for x in (patch.get("person_names") or [])]
     if "taken_at" in patch:
         set_ops["img_time"] = {"taken_at": patch.get("taken_at"), "source": "manual"}
-    if "location" in patch:
-        set_ops["img_location"] = {"name": patch.get("location")}
+    if "location" in patch or ("latitude" in patch and "longitude" in patch):
+        existing_doc = col.find_one({"img_id": img_id_str}, {"img_location": 1}) or {}
+        existing_loc = existing_doc.get("img_location") if isinstance(existing_doc.get("img_location"), dict) else {}
+        loc_name = patch.get("location") if "location" in patch else existing_loc.get("name", "")
+        loc_obj: Dict[str, Any] = {"name": loc_name or ""}
+        lat = patch.get("latitude")
+        lng = patch.get("longitude")
+        if lat is not None and lng is not None:
+            try:
+                loc_obj["geo"] = {
+                    "type": "Point",
+                    "coordinates": [float(lng), float(lat)],
+                }
+                loc_obj["coordinate_system"] = "GCJ-02"
+            except (TypeError, ValueError):
+                pass
+        elif existing_loc.get("geo") is not None and loc_name == existing_loc.get("name"):
+            loc_obj["geo"] = existing_loc["geo"]
+            if existing_loc.get("coordinate_system"):
+                loc_obj["coordinate_system"] = existing_loc["coordinate_system"]
+        set_ops["img_location"] = loc_obj
     if "description" in patch:
         set_ops["img_description"] = patch.get("description")
 

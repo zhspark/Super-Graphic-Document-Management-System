@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 
 import '../models/memory_book.dart';
 import '../services/api_client.dart';
+import 'app_theme.dart';
+import 'compo_wave_background.dart';
 import 'memory_book/memory_book_editor_page.dart';
 import 'memory_book/memory_book_reader_page.dart';
 import 'memory_book/memory_book_theme.dart';
@@ -150,8 +152,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
     final searching = _query.trim().isNotEmpty;
 
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(gradient: MBTheme.pageGradient),
+      backgroundColor: AppTheme.canvas,
+      body: CompoWaveBackground(
         child: SafeArea(
           child: CustomScrollView(
             slivers: [
@@ -167,8 +169,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
                   onPressed: widget.onOpenSettings,
                   child: const Icon(
                     CupertinoIcons.gear,
-                    size: 22,
-                    color: MBTheme.deep,
+                    size: 21,
+                    color: AppTheme.ink,
                   ),
                 ),
                 trailing: CupertinoButton(
@@ -177,11 +179,12 @@ class _BookshelfPageState extends State<BookshelfPage> {
                   onPressed: _create,
                   child: const Icon(
                     CupertinoIcons.add,
-                    size: 26,
-                    color: MBTheme.blue,
+                    size: 24,
+                    color: AppTheme.ink,
                   ),
                 ),
-                backgroundColor: const Color(0xF8FBFFFF),
+                border: null,
+                backgroundColor: AppTheme.canvas.withValues(alpha: 0.85),
               ),
               // 搜索框（iOS 风格）
               SliverToBoxAdapter(
@@ -197,8 +200,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
                           padding: EdgeInsets.only(left: 12),
                           child: Icon(
                             CupertinoIcons.search,
-                            color: MBTheme.muted,
-                            size: 19,
+                            color: AppTheme.muted,
+                            size: 18,
                           ),
                         ),
                         suffix: _query.isNotEmpty
@@ -208,33 +211,25 @@ class _BookshelfPageState extends State<BookshelfPage> {
                                 onPressed: _search.clear,
                                 child: const Icon(
                                   CupertinoIcons.xmark_circle_fill,
-                                  color: MBTheme.muted,
-                                  size: 20,
+                                  color: AppTheme.muted,
+                                  size: 18,
                                 ),
                               )
                             : null,
                         clearButtonMode: OverlayVisibilityMode.never,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
-                          vertical: 12,
+                          vertical: 11,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: AppTheme.surface,
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: MBTheme.line),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(
-                                0xFF17365C,
-                              ).withValues(alpha: 0.08),
-                              blurRadius: 14,
-                              offset: const Offset(0, 6),
-                            ),
-                          ],
+                          border: Border.all(color: AppTheme.line, width: 0.75),
+                          boxShadow: AppTheme.softShadow,
                         ),
                         style: const TextStyle(
-                          fontSize: 16,
-                          color: MBTheme.ink,
+                          fontSize: 15,
+                          color: AppTheme.ink,
                         ),
                       ),
                     ),
@@ -379,20 +374,21 @@ class _BookshelfPageState extends State<BookshelfPage> {
                   ),
                 ),
                 Positioned(
-                  top: 4,
-                  right: 4,
-                  child: CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size.square(36),
-                    color: Colors.white.withValues(alpha: 0.94),
-                    borderRadius: BorderRadius.circular(12),
-                    onPressed: () => _delete(book),
-                    child: const Text(
-                      '删除',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: MBTheme.blue,
-                        fontWeight: FontWeight.w600,
+                  top: 8,
+                  right: 8,
+                  child: GestureDetector(
+                    onTap: () => _delete(book),
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: const BoxDecoration(
+                        color: Color(0x8A182230),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.trash,
+                        size: 14,
+                        color: Colors.white,
                       ),
                     ),
                   ),

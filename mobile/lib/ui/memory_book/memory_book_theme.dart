@@ -1,40 +1,41 @@
 import 'package:flutter/material.dart';
 
-/// 回忆书统一视觉主题 —— 对齐网页版（记忆相册）的晴空蓝质感。
-/// 三个页面（书墙 / 编辑 / 阅读）共用同一组色板与组件，保证观感一致。
+import '../app_theme.dart';
+
+/// 回忆书统一视觉主题 —— 对齐全局极简留白与低饱和 slate-blue 质感。
 class MBTheme {
   MBTheme._();
 
-  static const Color ink = Color(0xFF1C2B3D);
-  static const Color deep = Color(0xFF17365C);
-  static const Color muted = Color(0xFF64768A);
-  static const Color blue = Color(0xFF2563A8);
-  static const Color blueDeep = Color(0xFF1F5491);
-  static const Color blueLight = Color(0xFF3A7CC4);
-  static const Color softBlue = Color(0xFFE6F0FB);
-  static const Color line = Color(0xFFCAD7E5);
-  static const Color paper = Color(0xFFF7FAFD);
+  static const Color ink = AppTheme.ink;
+  static const Color deep = AppTheme.ink;
+  static const Color muted = AppTheme.muted;
+  static const Color blue = AppTheme.accent;
+  static const Color blueDeep = Color(0xFF1F4E8F);
+  static const Color blueLight = Color(0xFF4276BD);
+  static const Color softBlue = AppTheme.accentSoft;
+  static const Color line = AppTheme.line;
+  static const Color paper = AppTheme.canvas;
   static const Color coverInk = Color(0xFFFBFCDF);
 
-  /// 书墙/阅读页的渐变背景（网页版 body 的蓝色渐变）。
+  /// 书墙/阅读页的柔和背景渐变。
   static const LinearGradient pageGradient = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: [Color(0xFFF8FBFF), Color(0xFFE4EEF8), Color(0xFFD6E4F2)],
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [AppTheme.canvas, Color(0xFFF1F5FA), Color(0xFFEAF0F7)],
   );
 
-  /// 焦点展示台的浅色玻璃背景。
+  /// 焦点展示台的浅色背景。
   static const LinearGradient stageGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFFDFEFF), Color(0xFFE9F1FA)],
+    colors: [Color(0xFFFFFFFF), Color(0xFFF5F8FC)],
   );
 
   /// 书脊渐变。
   static const LinearGradient spineGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: [Color(0xFF3D6190), Color(0xFF162940)],
+    colors: [Color(0xFF39567C), Color(0xFF1A2A3F)],
   );
 
   /// 衬线字体族（书页标题/配文用，带系统回退）。
@@ -57,17 +58,17 @@ class MBTheme {
     );
   }
 
-  /// 统一阴影。
+  /// 统一柔和阴影。
   static List<BoxShadow> get bookShadow => [
         BoxShadow(
-          color: const Color(0xFF17365C).withValues(alpha: 0.20),
-          blurRadius: 26,
-          offset: const Offset(0, 12),
+          color: AppTheme.ink.withValues(alpha: 0.14),
+          blurRadius: 20,
+          offset: const Offset(0, 10),
         ),
         BoxShadow(
-          color: const Color(0xFF17365C).withValues(alpha: 0.10),
-          blurRadius: 8,
-          offset: const Offset(0, 3),
+          color: AppTheme.ink.withValues(alpha: 0.06),
+          blurRadius: 6,
+          offset: const Offset(0, 2),
         ),
       ];
 }

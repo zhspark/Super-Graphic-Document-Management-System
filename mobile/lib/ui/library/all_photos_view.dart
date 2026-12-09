@@ -6,10 +6,12 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/api_client.dart';
+import '../app_theme.dart';
+import '../home/photo_enhanced_editor_dialog.dart';
 import 'library_sort_mode.dart';
 
-/// Dark purple used for Time tab pill and scrubber.
-const Color _kTimeTabPurple = Color(0xFF5E4B8A);
+/// Unified slate-ink accent for Time tab pill and scrubber.
+const Color _kTimeTabPurple = AppTheme.ink;
 
 class AllPhotosView extends StatefulWidget {
   const AllPhotosView({
@@ -43,6 +45,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
 
   /// 时间轴视图的滚动控制器，用于与右侧 scrubber 同步。
   final ScrollController _timeScrollController = ScrollController();
+  final MapController _locationMapController = MapController();
   int _timeGridCrossAxisCount = 4;
   int _timeScaleStartCount = 4;
 
@@ -91,6 +94,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   @override
   void dispose() {
     _timeScrollController.dispose();
+    _locationMapController.dispose();
     super.dispose();
   }
 
@@ -226,6 +230,192 @@ class _AllPhotosViewState extends State<AllPhotosView> {
     }
   }
 
+  Future<void> _assignLocationToPhotos(
+    List<int> photoIds, {
+    String initialLocation = '',
+    double? initialLat,
+    double? initialLng,
+  }) async {
+    if (photoIds.isEmpty) return;
+    final picked = await showPhotoLocationPickerSheet(
+      context,
+      initialLocation: initialLocation,
+      initialLat: initialLat,
+      initialLng: initialLng,
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await context.read<ApiClient>().batchSetPhotoLocation(
+        photoIds: photoIds,
+        location: picked.name,
+        latitude: picked.latitude,
+        longitude: picked.longitude,
+      );
+      if (!mounted) return;
+      if (_selectionMode) _clearSelection();
+      _reload();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已为 ${photoIds.length} 张照片标注位置：${picked.name}'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('设置位置失败：$e')));
+      }
+    }
+  }
+
+  Future<void> _openPhotoDetailSheet(Map<String, dynamic> item) async {
+    final api = context.read<ApiClient>();
+    final id = _photoId(item);
+    final url = _photoUrl(api, item);
+    if (id == null || url == null) return;
+    final currentLoc = (item['location'] ?? '').toString().trim();
+    final lat = (item['latitude'] as num?)?.toDouble();
+    final lng = (item['longitude'] as num?)?.toDouble();
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+          decoration: const BoxDecoration(
+            color: AppTheme.surface,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetRadius),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppTheme.line,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(sheet).height * 0.46,
+                  ),
+                  child: Image.network(url, fit: BoxFit.contain),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.place_outlined,
+                    size: 17,
+                    color: AppTheme.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      currentLoc.isNotEmpty ? currentLoc : '未标注位置',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: currentLoc.isNotEmpty
+                            ? AppTheme.ink
+                            : AppTheme.muted,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.ink,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: () => Navigator.pop(sheet, 'location'),
+                      icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+                      label: Text(
+                        currentLoc.isNotEmpty ? '修改位置' : '添加位置',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.ink,
+                      side: const BorderSide(color: AppTheme.line, width: 0.75),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(sheet, 'edit'),
+                    icon: const Icon(Icons.edit_outlined, size: 17),
+                    label: const Text('详情', style: TextStyle(fontSize: 13)),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: '删除',
+                    onPressed: () => Navigator.pop(sheet, 'delete'),
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: AppTheme.danger,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == 'location') {
+      await _assignLocationToPhotos(
+        [id],
+        initialLocation: currentLoc,
+        initialLat: lat,
+        initialLng: lng,
+      );
+    } else if (action == 'edit') {
+      final changed = await showDialog<bool>(
+        context: context,
+        builder: (_) => PhotoEnhancedEditorDialog(
+          photoId: id,
+          imageProvider: NetworkImage(url),
+        ),
+      );
+      if (changed == true && mounted) _reload();
+    } else if (action == 'delete') {
+      await _deletePhoto(id);
+    }
+  }
+
   Future<void> _deletePhoto(int id) async {
     final confirmed =
         await showDialog<bool>(
@@ -294,6 +484,77 @@ class _AllPhotosViewState extends State<AllPhotosView> {
         final photos = snapshot.data ?? const [];
         final normalizedPhotos = _normalizePhotoItems(api, photos);
 
+        // 人物模式：只保留已识别或标记人物的照片，排除纯风景/建筑等无关照片。
+        if (widget.sortMode == LibrarySortMode.people) {
+          final peoplePhotos = normalizedPhotos.where((item) {
+            final rawNames = (item['person_names'] as List<dynamic>? ?? []);
+            return rawNames.any((n) => n.toString().trim().isNotEmpty);
+          }).toList();
+
+          if (peoplePhotos.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(
+                      Icons.face_retouching_natural_outlined,
+                      size: 40,
+                      color: AppTheme.muted,
+                    ),
+                    SizedBox(height: 12),
+                    Text(
+                      '暂未识别或标记人物照片',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.ink,
+                      ),
+                    ),
+                    SizedBox(height: 6),
+                    Text(
+                      '上传包含人像的照片，或在首页照片详情中添加人物标记后，会自动归类到这里。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppTheme.muted,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final namesSet = <String>{};
+          for (final item in peoplePhotos) {
+            final List<dynamic> rawNames =
+                (item['person_names'] as List<dynamic>? ?? []);
+            for (final n in rawNames) {
+              final name = n.toString().trim();
+              if (name.isNotEmpty) {
+                namesSet.add(name);
+              }
+            }
+          }
+          final personNamesForRow = namesSet.toList()..sort();
+
+          return Column(
+            children: [
+              if (personNamesForRow.isNotEmpty)
+                _PersonAvatarRow(
+                  personNames: personNamesForRow,
+                  currentFilter: _personFilter,
+                  onPersonTapped: _togglePersonFilter,
+                ),
+              const SizedBox(height: 8),
+              Expanded(child: _buildPhotoGrid(api, peoplePhotos)),
+            ],
+          );
+        }
+
         if (photos.isEmpty) {
           return const Center(child: Text('还没有照片，请点击右下角 + 添加。'));
         }
@@ -302,47 +563,13 @@ class _AllPhotosViewState extends State<AllPhotosView> {
           return const Center(child: Text('暂无可展示图片'));
         }
 
-        // 仅在“人物”模式下，根据返回的照片列表收集所有人物名称，用于顶部头像滚动条。
-        List<String> personNamesForRow = const [];
-        if (widget.sortMode == LibrarySortMode.people) {
-          final namesSet = <String>{};
-          for (final raw in normalizedPhotos) {
-            final item = raw;
-            final List<dynamic> rawNames =
-                (item['person_names'] as List<dynamic>? ?? []);
-            for (final n in rawNames) {
-              final name = n.toString();
-              if (name.isNotEmpty) {
-                namesSet.add(name);
-              }
-            }
-          }
-          personNamesForRow = namesSet.toList()..sort();
-        }
-
         // 地点模式：按 MongoDB location 字段分组，采用与时间模式一致的排布。
         if (widget.sortMode == LibrarySortMode.location) {
           return _buildLocationGroupedView(api, normalizedPhotos);
         }
 
         // 时间模式：高保真时间轴布局（左侧时间线 + 右侧内容 + 右侧 scrubber）。
-        if (widget.sortMode == LibrarySortMode.time) {
-          return _buildTimeTimelineView(api, normalizedPhotos);
-        }
-
-        // 人物模式：顶部人物头像条 + 下方照片网格。
-        return Column(
-          children: [
-            if (personNamesForRow.isNotEmpty)
-              _PersonAvatarRow(
-                personNames: personNamesForRow,
-                currentFilter: _personFilter,
-                onPersonTapped: _togglePersonFilter,
-              ),
-            const SizedBox(height: 8),
-            Expanded(child: _buildPhotoGrid(api, normalizedPhotos)),
-          ],
-        );
+        return _buildTimeTimelineView(api, normalizedPhotos);
       },
     );
   }
@@ -377,18 +604,166 @@ class _AllPhotosViewState extends State<AllPhotosView> {
     );
   }
 
+  List<_GeoCluster> _buildGeoClusters(List<Map<String, dynamic>> photos) {
+    final buckets = <String, List<Map<String, dynamic>>>{};
+    for (final p in photos) {
+      final lat = (p['latitude'] as num?)?.toDouble();
+      final lng = (p['longitude'] as num?)?.toDouble();
+      if (lat == null || lng == null) continue;
+      final name = (p['location'] ?? '').toString().trim();
+      final key = name.isNotEmpty
+          ? name
+          : '${lat.toStringAsFixed(2)},${lng.toStringAsFixed(2)}';
+      buckets.putIfAbsent(key, () => []).add(p);
+    }
+    final clusters = <_GeoCluster>[];
+    for (final entry in buckets.entries) {
+      var sumLat = 0.0;
+      var sumLng = 0.0;
+      for (final item in entry.value) {
+        sumLat += (item['latitude'] as num).toDouble();
+        sumLng += (item['longitude'] as num).toDouble();
+      }
+      clusters.add(
+        _GeoCluster(
+          label: entry.key,
+          point: LatLng(
+            sumLat / entry.value.length,
+            sumLng / entry.value.length,
+          ),
+          photos: entry.value,
+        ),
+      );
+    }
+    return clusters;
+  }
+
+  Future<void> _showClusterPhotosSheet(
+    ApiClient api,
+    _GeoCluster cluster,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheet).height * 0.72,
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+          decoration: const BoxDecoration(
+            color: AppTheme.surface,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetRadius),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppTheme.line,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.place_rounded,
+                    color: AppTheme.accent,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      cluster.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppTheme.ink,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${cluster.photos.length} 张照片',
+                    style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: GridView.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                  ),
+                  itemCount: cluster.photos.length,
+                  itemBuilder: (_, idx) {
+                    final photo = cluster.photos[idx];
+                    final url = _photoUrl(api, photo) ?? '';
+                    return GestureDetector(
+                      onTap: () {
+                        Navigator.pop(sheet);
+                        _openPhotoDetailSheet(photo);
+                      },
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            color: AppTheme.surfaceSoft,
+                            child: const Icon(
+                              Icons.broken_image_outlined,
+                              color: AppTheme.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLocationGroupedView(
     ApiClient api,
     List<Map<String, dynamic>> photos,
   ) {
     final sections = _buildLocationSections(photos);
+    final clusters = _buildGeoClusters(photos);
+    final locatedCount = clusters.fold<int>(
+      0,
+      (sum, c) => sum + c.photos.length,
+    );
+    final initialCenter = clusters.isNotEmpty
+        ? clusters.first.point
+        : const LatLng(32.0603, 118.7969);
+
     return Stack(
       children: [
         Positioned.fill(
           child: FlutterMap(
+            mapController: _locationMapController,
             options: MapOptions(
-              initialCenter: const LatLng(32.0603, 118.7969),
-              initialZoom: 13.0,
+              initialCenter: initialCenter,
+              initialZoom: clusters.length <= 1 ? 11.5 : 5.5,
             ),
             children: [
               TileLayer(
@@ -397,31 +772,129 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                 subdomains: const ['1', '2', '3', '4'],
                 userAgentPackageName: 'com.example.mobile',
               ),
+              if (clusters.isNotEmpty)
+                MarkerLayer(
+                  markers: [
+                    for (final cluster in clusters)
+                      Marker(
+                        point: cluster.point,
+                        width: 110,
+                        height: 52,
+                        alignment: Alignment.center,
+                        child: GestureDetector(
+                          onTap: () => _showClusterPhotosSheet(api, cluster),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.surface,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: AppTheme.line,
+                                    width: 0.75,
+                                  ),
+                                  boxShadow: AppTheme.softShadow,
+                                ),
+                                child: Text(
+                                  '${cluster.label} · ${cluster.photos.length}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: AppTheme.ink,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Container(
+                                width: 16,
+                                height: 16,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.accent,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2.5,
+                                  ),
+                                  boxShadow: AppTheme.softShadow,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+        Positioned(
+          top: 12,
+          left: 16,
+          right: 16,
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.surfaceFrosted,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AppTheme.line, width: 0.75),
+                  boxShadow: AppTheme.softShadow,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.place_rounded,
+                      size: 14,
+                      color: AppTheme.accent,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      clusters.isEmpty
+                          ? '点击照片可添加地图位置'
+                          : '${clusters.length} 个地区 · $locatedCount 张照片',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.ink,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
         DraggableScrollableSheet(
-          initialChildSize: 0.55,
-          minChildSize: 0.3,
-          maxChildSize: 0.95,
+          initialChildSize: 0.45,
+          minChildSize: 0.25,
+          maxChildSize: 0.9,
           builder: (context, scrollController) {
             return ClipRRect(
               borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(36),
+                top: Radius.circular(28),
               ),
               child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.25),
+                    color: AppTheme.surfaceFrosted,
                     borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(36),
+                      top: Radius.circular(28),
                     ),
-                    border: Border(
-                      top: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.8),
-                        width: 1,
-                      ),
+                    border: const Border(
+                      top: BorderSide(color: AppTheme.line, width: 0.75),
                     ),
                   ),
                   child: GestureDetector(
@@ -441,7 +914,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                     },
                     child: CustomScrollView(
                       controller: scrollController,
-                      slivers: _buildLocationSlivers(api, sections),
+                      slivers: _buildLocationSlivers(api, sections, clusters),
                     ),
                   ),
                 ),
@@ -577,6 +1050,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
               selectionMode: _selectionMode,
               onEnterSelection: _enterSelectionMode,
               onToggleSelection: _toggleSelection,
+              onTapPhoto: _openPhotoDetailSheet,
               onDeletePhoto: _deletePhoto,
             ),
           ),
@@ -595,15 +1069,18 @@ class _AllPhotosViewState extends State<AllPhotosView> {
       slivers.add(
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.only(bottom: 110),
             child: _SelectionBar(
               selectedCount: _selectedIds.length,
               onClear: _clearSelection,
+              onSetLocation: () => _assignLocationToPhotos(_selectedIds.toList()),
               onDelete: _deleteSelected,
             ),
           ),
         ),
       );
+    } else {
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 110)));
     }
     return slivers;
   }
@@ -611,24 +1088,70 @@ class _AllPhotosViewState extends State<AllPhotosView> {
   List<Widget> _buildLocationSlivers(
     ApiClient api,
     List<_LocationSection> sections,
+    List<_GeoCluster> clusters,
   ) {
     final slivers = <Widget>[
-      const SliverToBoxAdapter(child: SizedBox(height: 16)),
+      const SliverToBoxAdapter(child: SizedBox(height: 14)),
     ];
 
     for (final section in sections) {
+      final matchedCluster = clusters
+          .where((c) => c.label == section.locationLabel)
+          .firstOrNull;
+      final sectionIds = section.photos
+          .map((p) => _photoId(p))
+          .whereType<int>()
+          .toList();
       slivers.add(
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(left: 40, right: 16, bottom: 8),
-            child: Text(
-              section.locationLabel,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                color: _kTimeTabPurple,
-                letterSpacing: 0.5,
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: matchedCluster == null
+                        ? null
+                        : () {
+                            _locationMapController.move(
+                              matchedCluster.point,
+                              13.5,
+                            );
+                          },
+                    child: Text(
+                      section.locationLabel,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: _kTimeTabPurple,
+                        letterSpacing: 0.3,
+                      ),
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: sectionIds.isEmpty
+                      ? null
+                      : () => _assignLocationToPhotos(
+                          sectionIds,
+                          initialLocation: section.locationLabel == '未知地点'
+                              ? ''
+                              : section.locationLabel,
+                          initialLat: matchedCluster?.point.latitude,
+                          initialLng: matchedCluster?.point.longitude,
+                        ),
+                  icon: Icon(
+                    matchedCluster == null
+                        ? Icons.add_location_alt_outlined
+                        : Icons.edit_location_alt_outlined,
+                    size: 16,
+                  ),
+                  label: Text(
+                    matchedCluster == null ? '标注位置' : '改位置',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -646,6 +1169,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
             selectionMode: _selectionMode,
             onEnterSelection: _enterSelectionMode,
             onToggleSelection: _toggleSelection,
+            onTapPhoto: _openPhotoDetailSheet,
             onDeletePhoto: _deletePhoto,
           ),
         ),
@@ -656,15 +1180,18 @@ class _AllPhotosViewState extends State<AllPhotosView> {
       slivers.add(
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.only(bottom: 110),
             child: _SelectionBar(
               selectedCount: _selectedIds.length,
               onClear: _clearSelection,
+              onSetLocation: () => _assignLocationToPhotos(_selectedIds.toList()),
               onDelete: _deleteSelected,
             ),
           ),
         ),
       );
+    } else {
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 110)));
     }
     return slivers;
   }
@@ -704,7 +1231,7 @@ class _AllPhotosViewState extends State<AllPhotosView> {
                 if (_selectionMode) {
                   _toggleSelection(id);
                 } else {
-                  // 预览功能可以后续在这里补充。
+                  _openPhotoDetailSheet(item);
                 }
               },
               child: Stack(
@@ -775,10 +1302,11 @@ class _AllPhotosViewState extends State<AllPhotosView> {
           Positioned(
             left: 0,
             right: 0,
-            bottom: 16,
+            bottom: AppTheme.floatingAboveNavBottom(context),
             child: _SelectionBar(
               selectedCount: _selectedIds.length,
               onClear: _clearSelection,
+              onSetLocation: () => _assignLocationToPhotos(_selectedIds.toList()),
               onDelete: _deleteSelected,
             ),
           ),
@@ -813,6 +1341,18 @@ class _LocationSection {
   final List<Map<String, dynamic>> photos;
 }
 
+class _GeoCluster {
+  const _GeoCluster({
+    required this.label,
+    required this.point,
+    required this.photos,
+  });
+
+  final String label;
+  final LatLng point;
+  final List<Map<String, dynamic>> photos;
+}
+
 /// 时间轴单行：左侧竖线+圆点，右侧日标题+照片网格。
 class _TimelineDayRow extends StatelessWidget {
   const _TimelineDayRow({
@@ -826,6 +1366,7 @@ class _TimelineDayRow extends StatelessWidget {
     required this.selectionMode,
     required this.onEnterSelection,
     required this.onToggleSelection,
+    required this.onTapPhoto,
     required this.onDeletePhoto,
   });
 
@@ -839,6 +1380,7 @@ class _TimelineDayRow extends StatelessWidget {
   final bool selectionMode;
   final ValueChanged<int> onEnterSelection;
   final ValueChanged<int> onToggleSelection;
+  final ValueChanged<Map<String, dynamic>> onTapPhoto;
   final ValueChanged<int> onDeletePhoto;
 
   @override
@@ -931,6 +1473,8 @@ class _TimelineDayRow extends StatelessWidget {
                           onTap: () {
                             if (selectionMode) {
                               onToggleSelection(id);
+                            } else {
+                              onTapPhoto(item);
                             }
                           },
                           child: _TimePhotoTile(
@@ -1298,59 +1842,74 @@ class _SelectionBar extends StatelessWidget {
   const _SelectionBar({
     required this.selectedCount,
     required this.onClear,
+    required this.onSetLocation,
     required this.onDelete,
   });
 
   final int selectedCount;
   final VoidCallback onClear;
+  final VoidCallback onSetLocation;
   final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      child: LiquidGlassContainer(
-        borderRadius: 30,
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: AppTheme.surfaceFrosted,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: AppTheme.line, width: 0.75),
+          boxShadow: AppTheme.softShadow,
+        ),
         child: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.2),
-                shape: BoxShape.circle,
+                color: AppTheme.accentSoft,
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 '$selectedCount',
-                style: TextStyle(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.bold,
+                style: const TextStyle(
+                  color: AppTheme.accent,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             const Text(
-              '已选择',
+              '已选',
               style: TextStyle(
-                fontSize: 15,
+                fontSize: 14,
                 fontWeight: FontWeight.w600,
-                color: Colors.black87,
+                color: AppTheme.ink,
               ),
             ),
             const Spacer(),
+            TextButton.icon(
+              onPressed: onSetLocation,
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.accent,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              icon: const Icon(Icons.add_location_alt_outlined, size: 17),
+              label: const Text('设位置', style: TextStyle(fontSize: 13)),
+            ),
             TextButton(
               onPressed: onClear,
-              style: TextButton.styleFrom(foregroundColor: Colors.black54),
-              child: const Text('取消'),
-            ),
-            const SizedBox(width: 4),
-            IconButton(
-              icon: const Icon(Icons.delete_outline),
-              color: theme.colorScheme.error,
-              style: IconButton.styleFrom(
-                backgroundColor: theme.colorScheme.error.withValues(alpha: 0.1),
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.muted,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
               ),
+              child: const Text('取消', style: TextStyle(fontSize: 13)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded, size: 20),
+              color: AppTheme.danger,
               onPressed: onDelete,
             ),
           ],

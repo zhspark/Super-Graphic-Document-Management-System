@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'services/api_client.dart';
 import 'services/local_app_store.dart';
+import 'ui/app_theme.dart';
 import 'ui/compo_root_scaffold.dart';
 import 'ui/chat_ui_state.dart';
 
@@ -24,6 +25,7 @@ Future<void> main() async {
   
   final localStore = LocalAppStore();
   String apiBaseUrl = _defaultApiUrl();
+  String? savedPersonality;
 
   if (!kIsWeb) {
     try {
@@ -32,6 +34,9 @@ Future<void> main() async {
             const Duration(seconds: 2),
           ) ??
           apiBaseUrl;
+      savedPersonality = await localStore
+          .readAssistantPersonality()
+          .timeout(const Duration(seconds: 2));
     } catch (error) {
       debugPrint('Local settings unavailable; starting with defaults: $error');
     }
@@ -47,7 +52,13 @@ Future<void> main() async {
     ));
   }
 
-  runApp(MemoirsCoreApp(localStore: localStore, apiBaseUrl: apiBaseUrl));
+  runApp(
+    MemoirsCoreApp(
+      localStore: localStore,
+      apiBaseUrl: apiBaseUrl,
+      initialPersonality: AssistantPersonality.fromApi(savedPersonality),
+    ),
+  );
 }
 
 class MemoirsCoreApp extends StatelessWidget {
@@ -55,10 +66,12 @@ class MemoirsCoreApp extends StatelessWidget {
     super.key,
     this.localStore,
     this.apiBaseUrl = kDefaultApiBaseUrl,
+    this.initialPersonality = AssistantPersonality.gentle,
   });
 
   final LocalAppStore? localStore;
   final String apiBaseUrl;
+  final AssistantPersonality initialPersonality;
 
   @override
   Widget build(BuildContext context) {
@@ -71,7 +84,7 @@ class MemoirsCoreApp extends StatelessWidget {
           create: (_) => localStore ?? LocalAppStore(),
         ),
         ChangeNotifierProvider<ChatUiState>(
-          create: (_) => ChatUiState(),
+          create: (_) => ChatUiState(initialPersonality: initialPersonality),
         ),
       ],
       child: MaterialApp(
@@ -80,8 +93,12 @@ class MemoirsCoreApp extends StatelessWidget {
         theme: ThemeData(
           platform: defaultTargetPlatform,
           colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF007AFF),
+            seedColor: AppTheme.accent,
             brightness: Brightness.light,
+          ).copyWith(
+            primary: AppTheme.accent,
+            surface: AppTheme.surface,
+            onSurface: AppTheme.ink,
           ),
           useMaterial3: true,
           // 🚨 核心修复：强制使用系统内置字体，阻止去 Google 下载
@@ -93,13 +110,24 @@ class MemoirsCoreApp extends StatelessWidget {
           ),
           appBarTheme: const AppBarTheme(
             centerTitle: true,
+            backgroundColor: AppTheme.canvas,
+            foregroundColor: AppTheme.ink,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            surfaceTintColor: Colors.transparent,
             // 强制覆盖 AppBar 的默认字体
             titleTextStyle: TextStyle(
               fontFamily: 'sans-serif',
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              color: Colors.black,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.ink,
             ),
+          ),
+          snackBarTheme: SnackBarThemeData(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: AppTheme.ink.withValues(alpha: 0.92),
+            contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           ),
           scaffoldBackgroundColor: Colors.transparent,
         ),

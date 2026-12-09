@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 
 import '../../services/api_client.dart';
+import '../chat_ui_state.dart';
 import 'photo_enhanced_editor_dialog.dart';
 
 enum UploadStatus {
@@ -537,11 +538,16 @@ class _AddMemoryCardPageState extends State<AddMemoryCardPage> {
           .map((e) => e.serverId!.trim())
           .toList();
 
+      String personality = 'gentle';
+      try {
+        personality = context.read<ChatUiState>().personality.apiValue;
+      } catch (_) {}
       final request = http.MultipartRequest('POST', uri);
       request.fields['user_prompt'] = userPrompt;
       request.fields['time_context'] = DateTime.now().toString();
       request.fields['existing_text'] = currentText;
       request.fields['existing_image_ids'] = existingIds.join(',');
+      request.fields['personality'] = personality;
 
       final streamed = await request.send();
       final response = await http.Response.fromStream(streamed);

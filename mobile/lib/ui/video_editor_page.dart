@@ -9,18 +9,21 @@ import 'package:video_player/video_player.dart';
 
 import '../models/video.dart';
 import '../services/api_client.dart';
+import '../services/local_app_store.dart';
+import 'app_theme.dart';
+import 'chat_ui_state.dart';
 import 'video_preview_page.dart';
 
-const _editorBlue = Color(0xFF3D83F6);
-const _editorPink = Color(0xFFFF7898);
-const _editorInk = Color(0xFF25334A);
-const _editorMuted = Color(0xFF78869B);
-const _editorCanvas = Color(0xFFF3F6FB);
+const _editorBlue = AppTheme.accent;
+const _editorInk = AppTheme.ink;
+const _editorMuted = AppTheme.muted;
+const _editorCanvas = AppTheme.canvas;
 
 class VideoEditorPage extends StatefulWidget {
-  const VideoEditorPage({super.key, this.onClose});
+  const VideoEditorPage({super.key, this.onClose, this.initialVideo});
 
   final VoidCallback? onClose;
+  final VideoItem? initialVideo;
 
   @override
   State<VideoEditorPage> createState() => _VideoEditorPageState();
@@ -350,6 +353,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
   bool _muteOriginal = false;
   bool _loading = true;
   bool _busy = false;
+  String _busyMessage = '正在准备素材…';
   bool _advancing = false;
   int _playerRequest = 0;
   String? _error;
@@ -365,6 +369,11 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
   void initState() {
     super.initState();
     _loadLibrary();
+    if (widget.initialVideo != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _addVideo(widget.initialVideo!);
+      });
+    }
   }
 
   Future<void> _loadLibrary() async {
@@ -522,7 +531,11 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
   double _sourceTimeAt(double projectTime, _EditClip clip) =>
       clip.start + (projectTime - _projectStartOf(clip)).clamp(0, clip.length);
 
-  Future<void> _activate(_EditClip clip, {double? seekSource}) async {
+  Future<void> _activate(
+    _EditClip clip, {
+    double? seekSource,
+    Set<int>? prunedVideoIds,
+  }) async {
     final requestId = ++_playerRequest;
     try {
       final api = context.read<ApiClient>();
@@ -546,11 +559,49 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
       if (mounted) setState(() {});
       await _syncAuxPlayers();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('打开素材失败：$e')));
+      if (!mounted) return;
+      final msg = e.toString().toLowerCase();
+      final isMissing = msg.contains('404') ||
+          msg.contains('-12938') ||
+          msg.contains('not found') ||
+          msg.contains('file not found');
+      if (isMissing) {
+        final seen = prunedVideoIds ?? <int>{};
+        if (seen.add(clip.video.id)) {
+          final old = _player;
+          old?.removeListener(_onPlayerTick);
+          _player = null;
+          _activeKey = null;
+          await old?.dispose();
+          if (!mounted) return;
+          setState(() {
+            _timeline.removeWhere((c) => c.video.id == clip.video.id);
+            if (_pip?.video.id == clip.video.id) {
+              _pip = null;
+            }
+            _playhead = _timeline.isEmpty ? 0 : _playhead.clamp(0, _totalDuration);
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('原视频素材已不存在，已自动从时间轴移除')),
+          );
+          final fallback = _clipAt(_playhead);
+          if (fallback != null && !seen.contains(fallback.video.id)) {
+            await _activate(
+              fallback,
+              seekSource: _sourceTimeAt(_playhead, fallback),
+              prunedVideoIds: seen,
+            );
+          }
+          return;
+        }
       }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isMissing ? '视频素材已失效，请重新挑选素材' : '暂时无法播放该视频，请检查网络连接',
+          ),
+        ),
+      );
     }
   }
 
@@ -1248,22 +1299,75 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     }
   }
 
-  Future<void> _showExportFinished(VideoItem video) async {
+  Future<void> _showExportFinished(VideoItem video, {String? summary}) async {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (sheet) => _EditorSheet(
-        title: '成片已保存',
+        title: '成片已生成',
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Icon(Icons.celebration_rounded, color: _editorPink, size: 44),
-            const SizedBox(height: 8),
-            Text('${video.filename} 已加入视频素材库', textAlign: TextAlign.center),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceSoft,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppTheme.line, width: 0.75),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AppTheme.accentSoft,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.movie_rounded,
+                      color: AppTheme.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          video.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppTheme.ink,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          summary != null && summary.isNotEmpty
+                              ? summary
+                              : '时长 ${video.durationLabel} · 已保存到视频库',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppTheme.muted,
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 16),
             _WideEditorButton(
-              icon: Icons.play_circle_fill_rounded,
-              label: '预览成片',
+              icon: Icons.play_arrow_rounded,
+              label: '立即播放成片',
               onPressed: () {
                 Navigator.pop(sheet);
                 Navigator.of(context).push(
@@ -1272,6 +1376,14 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                   ),
                 );
               },
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.pop(sheet),
+              child: const Text(
+                '留在剪辑台微调',
+                style: TextStyle(color: AppTheme.muted),
+              ),
             ),
           ],
         ),
@@ -1310,35 +1422,371 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     );
   }
 
-  Future<void> _showGuide() async {
-    await showModalBottomSheet<void>(
+  _VideoEffect _effectFromApi(String value) => switch (value) {
+    'black_white' => _VideoEffect.blackWhite,
+    'warm' => _VideoEffect.warm,
+    'cool' => _VideoEffect.cool,
+    'retro' => _VideoEffect.retro,
+    'bright' => _VideoEffect.bright,
+    _ => _VideoEffect.original,
+  };
+
+  Future<List<int>?> _pickGalleryPhotoIdsSheet({List<int> initial = const []}) async {
+    final api = context.read<ApiClient>();
+    final photos = (await api.getJsonList('/api/photos?offset=0&limit=200'))
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+    if (!mounted) return null;
+    final selected = initial.toSet();
+    return showModalBottomSheet<List<int>>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => const _EditorSheet(
-        title: '剪辑小指南',
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _GuideLine(
-              icon: Icons.photo_library_rounded,
-              text: '从 MemoirScore 图库或本机视频添加素材。',
-            ),
-            _GuideLine(
-              icon: Icons.content_cut_rounded,
-              text: '拖动时间轴定位，再用分割、修剪、复制和排序完成片段编辑。',
-            ),
-            _GuideLine(
-              icon: Icons.auto_awesome_rounded,
-              text: '底部工具可添加音乐、文字、贴纸、画中画和画面特效。',
-            ),
-            _GuideLine(
-              icon: Icons.ios_share_rounded,
-              text: '选择清晰度后导出 MP4，成片会保存到视频素材库。',
-            ),
-          ],
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, update) => _EditorSheet(
+          title: '从图库选择素材',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '已选 ${selected.length} / 12 张照片',
+                style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                height: MediaQuery.sizeOf(context).height * .48,
+                child: photos.isEmpty
+                    ? const Center(child: Text('图库暂无照片'))
+                    : GridView.builder(
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                        ),
+                        itemCount: photos.length,
+                        itemBuilder: (context, index) {
+                          final photo = photos[index];
+                          final id = int.tryParse(photo['id']?.toString() ?? '') ?? 0;
+                          final checked = selected.contains(id);
+                          return GestureDetector(
+                            onTap: () => update(() {
+                              if (checked) {
+                                selected.remove(id);
+                              } else if (selected.length < 12) {
+                                selected.add(id);
+                              }
+                            }),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Image.network(api.photoUrl(id), fit: BoxFit.cover),
+                                  if (checked)
+                                    ColoredBox(
+                                      color: AppTheme.accent.withValues(alpha: .28),
+                                    ),
+                                  Positioned(
+                                    right: 6,
+                                    top: 6,
+                                    child: Icon(
+                                      checked
+                                          ? Icons.check_circle_rounded
+                                          : Icons.circle_outlined,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              const SizedBox(height: 14),
+              _WideEditorButton(
+                icon: Icons.check_rounded,
+                label: '确认使用 (${selected.length})',
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(sheet, selected.toList()),
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _openAiAutoEdit() async {
+    if (_busy) return;
+    final promptController = TextEditingController();
+    var mode = _timeline.isNotEmpty ? 'timeline' : 'auto';
+    var chosenPhotoIds = <int>[];
+    ChatUiState? chatState;
+    LocalAppStore? localStore;
+    try {
+      chatState = context.read<ChatUiState>();
+      localStore = context.read<LocalAppStore>();
+    } catch (_) {}
+    var activePersonality = chatState?.personality ?? AssistantPersonality.gentle;
+
+    const presets = [
+      ('温柔日常', '温柔舒缓的日常回忆，暖色调，加片头字幕'),
+      ('旅行 Vlog', '轻快流畅的旅行 Vlog，每段约 2.5 秒，加简短氛围字幕'),
+      ('复古胶片', '复古胶片质感，怀旧色调，保留电影感节奏'),
+      ('轻快卡点', '节奏明快一点，每张 2 秒，提亮画面'),
+      ('留白黑白', '极简黑白纪实风格，舒缓切换'),
+    ];
+
+    final confirmed = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheet) => StatefulBuilder(
+        builder: (context, update) => _EditorSheet(
+          title: 'AI 一键成片',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '输入想法或选择风格，AI 自动挑片、配色、配字幕并生成成片。',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13, height: 1.4),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                '助手性格（影响剪辑节奏与色调）',
+                style: TextStyle(
+                  color: AppTheme.ink,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final p in AssistantPersonality.values)
+                    _AiModeChip(
+                      label: p.label,
+                      selected: activePersonality == p,
+                      onTap: () {
+                        update(() => activePersonality = p);
+                        chatState?.setPersonality(p, store: localStore);
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                activePersonality.editStyleSummary,
+                style: const TextStyle(color: AppTheme.accent, fontSize: 11.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: promptController,
+                maxLines: 3,
+                minLines: 2,
+                style: const TextStyle(fontSize: 14, color: AppTheme.ink),
+                decoration: InputDecoration(
+                  hintText: '例如：挑选海边或风景照片，剪成温柔慢节奏 Vlog…',
+                  hintStyle: const TextStyle(color: AppTheme.subtle, fontSize: 13),
+                  filled: true,
+                  fillColor: AppTheme.surfaceSoft,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.all(14),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in presets)
+                    GestureDetector(
+                      onTap: () => update(() => promptController.text = preset.$2),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceSoft,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AppTheme.line, width: 0.75),
+                        ),
+                        child: Text(
+                          preset.$1,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.ink,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                '素材来源',
+                style: TextStyle(
+                  color: AppTheme.ink,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _AiModeChip(
+                    label: 'AI 从图库选图',
+                    selected: mode == 'auto',
+                    onTap: () => update(() => mode = 'auto'),
+                  ),
+                  _AiModeChip(
+                    label: chosenPhotoIds.isEmpty
+                        ? '手动挑图库照片'
+                        : '已选 ${chosenPhotoIds.length} 张图',
+                    selected: mode == 'manual',
+                    onTap: () async {
+                      final picked = await _pickGalleryPhotoIdsSheet(
+                        initial: chosenPhotoIds,
+                      );
+                      if (picked != null && picked.isNotEmpty) {
+                        update(() {
+                          chosenPhotoIds = picked;
+                          mode = 'manual';
+                        });
+                      }
+                    },
+                  ),
+                  if (_timeline.isNotEmpty)
+                    _AiModeChip(
+                      label: '当前时间轴 (${_timeline.length})',
+                      selected: mode == 'timeline',
+                      onTap: () => update(() => mode = 'timeline'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              _WideEditorButton(
+                icon: Icons.auto_awesome_rounded,
+                label: '开始 AI 成片',
+                onPressed: () {
+                  Navigator.pop(sheet, {
+                    'prompt': promptController.text.trim(),
+                    'mode': mode,
+                    'photoIds': chosenPhotoIds,
+                    'personality': activePersonality.apiValue,
+                  });
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    promptController.dispose();
+    if (confirmed == null || !mounted) return;
+
+    final selectedMode = confirmed['mode'] as String;
+    final prompt = (confirmed['prompt'] as String).isNotEmpty
+        ? confirmed['prompt'] as String
+        : '自然流畅的回忆短片';
+    final selectedPhotos = confirmed['photoIds'] as List<int>;
+    final selectedPersonality = confirmed['personality'] as String;
+    final timelineVideoIds = selectedMode == 'timeline'
+        ? _timeline.map((c) => c.video.id).toSet().toList()
+        : <int>[];
+
+    setState(() {
+      _busy = true;
+      _busyMessage = 'AI 正在挑选素材并成片…';
+    });
+    try {
+      final api = context.read<ApiClient>();
+      final result = await api.aiAutoEditVideo(
+        prompt: prompt,
+        photoIds: selectedMode == 'manual' ? selectedPhotos : const [],
+        videoIds: timelineVideoIds,
+        autoPickPhotos: selectedMode == 'auto',
+        quality: _quality,
+        personality: selectedPersonality,
+      );
+      await _loadLibrary();
+      if (!mounted) return;
+
+      _checkpoint();
+      final nextClips = <_EditClip>[];
+      for (final rawClip in result.clips) {
+        final rawVideo = rawClip['video'];
+        VideoItem? item;
+        if (rawVideo is Map) {
+          item = VideoItem.fromJson(Map<String, dynamic>.from(rawVideo));
+        } else {
+          final vid = int.tryParse(rawClip['video_id']?.toString() ?? '') ?? 0;
+          item = _library.where((v) => v.id == vid).firstOrNull;
+        }
+        if (item == null) continue;
+        final start = (rawClip['start'] as num?)?.toDouble() ?? 0.0;
+        final end = (rawClip['end'] as num?)?.toDouble() ??
+            (item.duration > 0 ? item.duration : 3.0);
+        final clip = _EditClip(item, start: start, end: end)
+          ..effect = _effectFromApi((rawClip['effect'] ?? result.effect).toString())
+          ..mute = rawClip['mute'] == true;
+        nextClips.add(clip);
+      }
+
+      final nextOverlays = <_EditorOverlay>[];
+      for (final rawOverlay in result.overlays) {
+        nextOverlays.add(
+          _EditorOverlay(
+            type: (rawOverlay['type'] ?? 'text').toString(),
+            text: (rawOverlay['text'] ?? '').toString(),
+            start: (rawOverlay['start'] as num?)?.toDouble() ?? 0.0,
+            end: (rawOverlay['end'] as num?)?.toDouble() ?? 2.5,
+            x: (rawOverlay['x'] as num?)?.toDouble() ?? 0.5,
+            y: (rawOverlay['y'] as num?)?.toDouble() ?? 0.84,
+            style: (rawOverlay['style'] ?? 'subtitle').toString(),
+          ),
+        );
+      }
+
+      if (nextClips.isNotEmpty) {
+        setState(() {
+          _timeline
+            ..clear()
+            ..addAll(nextClips);
+          _overlays
+            ..clear()
+            ..addAll(nextOverlays);
+          _playhead = 0;
+        });
+        for (final clip in nextClips) {
+          unawaited(_loadFrames(clip.video));
+        }
+        await _activate(nextClips.first, seekSource: nextClips.first.start);
+      }
+
+      if (!mounted) return;
+      await _showExportFinished(result.video, summary: result.summary);
+    } catch (e) {
+      if (mounted) _showMessage('AI 成片失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyMessage = '正在准备素材…';
+        });
+      }
+    }
   }
 
   Future<void> _openTool(String tool) async {
@@ -1942,34 +2390,59 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
   }
 
   Widget _buildTopBar() => Padding(
-    padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+    padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
     child: Row(
       children: [
         _RoundButton(icon: Icons.close_rounded, onTap: _closeEditor),
-        const SizedBox(width: 8),
+        const SizedBox(width: 10),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _timeline.isEmpty
-                    ? '把回忆剪成喜欢的样子'
-                    : '${_timeline.length} 个片段  ·  ${_fmt(_totalDuration)}',
-                style: const TextStyle(
-                  color: _editorInk,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 14,
-                ),
-              ),
-            ],
+          child: Text(
+            _timeline.isEmpty
+                ? '视频剪辑'
+                : '${_timeline.length} 段 · ${_fmt(_totalDuration)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: _editorInk,
+              fontWeight: FontWeight.w600,
+              fontSize: 15,
+            ),
           ),
         ),
-        TextButton.icon(
-          onPressed: _showGuide,
-          icon: const Icon(Icons.lightbulb_outline_rounded, size: 17),
-          label: const Text('引导'),
+        GestureDetector(
+          onTap: _busy ? null : _openAiAutoEdit,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: AppTheme.accentSoft,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: AppTheme.accent.withValues(alpha: 0.22),
+                width: 0.75,
+              ),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 15,
+                  color: AppTheme.accent,
+                ),
+                SizedBox(width: 4),
+                Text(
+                  'AI成片',
+                  style: TextStyle(
+                    color: AppTheme.accent,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 6),
         PopupMenuButton<String>(
           initialValue: _quality,
           onSelected: (value) {
@@ -1981,11 +2454,11 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
               PopupMenuItem(value: value.toLowerCase(), child: Text(value)),
           ],
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFFE2E9F2)),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: AppTheme.line, width: 0.75),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1994,40 +2467,48 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                   _quality.toUpperCase(),
                   style: const TextStyle(
                     color: _editorInk,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w600,
                     fontSize: 12,
                   ),
                 ),
+                const SizedBox(width: 2),
                 const Icon(
                   Icons.expand_more_rounded,
-                  size: 18,
+                  size: 16,
                   color: _editorMuted,
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 6),
         FilledButton(
           style: FilledButton.styleFrom(
-            backgroundColor: _editorPink,
+            backgroundColor: AppTheme.ink,
             foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+            disabledBackgroundColor: AppTheme.line,
+            disabledForegroundColor: AppTheme.muted,
+            elevation: 0,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            minimumSize: const Size(0, 34),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(999),
             ),
           ),
           onPressed: _busy || _timeline.isEmpty ? null : _exportProject,
           child: _busy
               ? const SizedBox(
-                  width: 18,
-                  height: 18,
+                  width: 15,
+                  height: 15,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     color: Colors.white,
                   ),
                 )
-              : const Text('导出', style: TextStyle(fontWeight: FontWeight.w800)),
+              : const Text(
+                  '导出',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                ),
         ),
       ],
     ),
@@ -2039,9 +2520,9 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(18),
         child: Container(
-          color: const Color(0xFF172235),
+          color: const Color(0xFF10151E),
           width: double.infinity,
           child: AspectRatio(
             aspectRatio: 16 / 9,
@@ -2052,16 +2533,18 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                     alignment: Alignment.center,
                     children: [
                       const Icon(
-                        Icons.movie_creation_rounded,
-                        color: Colors.white38,
-                        size: 52,
+                        Icons.movie_creation_outlined,
+                        color: Colors.white30,
+                        size: 44,
                       ),
                       Positioned(
-                        bottom: 14,
+                        bottom: 16,
                         child: Text(
-                          _loading ? '正在读取素材…' : (_error ?? '从图库或本机添加素材开始剪辑'),
+                          _loading
+                              ? '正在读取素材…'
+                              : (_error ?? '点右上角「AI成片」或从下方添加素材'),
                           style: const TextStyle(
-                            color: Colors.white70,
+                            color: Colors.white60,
                             fontSize: 12,
                           ),
                         ),
@@ -2237,22 +2720,27 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     final sourcePosition =
         player?.value.position.inMilliseconds.toDouble() ?? 0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 4),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
       child: Row(
         children: [
           Text(
             _fmt(_playhead),
             style: const TextStyle(
               color: _editorInk,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w700,
+              fontSize: 13,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
-          const Text('  /  ', style: TextStyle(color: _editorMuted)),
+          const Text(
+            ' / ',
+            style: TextStyle(color: _editorMuted, fontSize: 12),
+          ),
           Text(
             _fmt(_totalDuration),
             style: const TextStyle(
               color: _editorMuted,
+              fontSize: 12,
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
@@ -2267,13 +2755,6 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
             onTap: _splitClip,
           ),
           _SmallAction(
-            icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            label: playing ? '暂停' : '播放',
-            enabled: clip != null,
-            onTap: _togglePlayback,
-            emphasized: true,
-          ),
-          _SmallAction(
             icon: Icons.undo_rounded,
             label: '撤销',
             enabled: _undo.isNotEmpty,
@@ -2286,10 +2767,20 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
             onTap: _redoEdit,
           ),
           _SmallAction(
-            icon: Icons.volume_up_rounded,
+            icon: _muteOriginal
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
             label: _muteOriginal ? '原声关' : '原声开',
             enabled: clip != null,
             onTap: _toggleMuteOriginal,
+          ),
+          const SizedBox(width: 4),
+          _SmallAction(
+            icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            label: playing ? '暂停' : '播放',
+            enabled: clip != null,
+            onTap: _togglePlayback,
+            emphasized: true,
           ),
         ],
       ),
@@ -2303,52 +2794,41 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     final trimMax = player?.value.duration.inMilliseconds.toDouble() ?? 0;
     return Container(
       margin: const EdgeInsets.fromLTRB(14, 2, 14, 0),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0D29466E),
-            blurRadius: 18,
-            offset: Offset(0, 7),
-          ),
-        ],
-      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: AppTheme.surfaceCard(radius: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.timeline_rounded, color: _editorBlue, size: 19),
-              const SizedBox(width: 6),
               const Text(
                 '时间轴',
                 style: TextStyle(
                   color: _editorInk,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
                 ),
               ),
-              const SizedBox(width: 7),
+              const SizedBox(width: 6),
               Text(
                 '${_timeline.length} 段',
                 style: const TextStyle(color: _editorMuted, fontSize: 12),
               ),
               const Spacer(),
               _RoundButton(
-                icon: Icons.photo_library_rounded,
+                icon: Icons.photo_library_outlined,
                 onTap: _choosePhotos,
                 small: true,
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 6),
               _RoundButton(
-                icon: Icons.add_rounded,
+                icon: Icons.video_call_outlined,
                 onTap: _uploadVideo,
                 small: true,
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 6),
               _RoundButton(
-                icon: Icons.image_search_rounded,
+                icon: Icons.image_outlined,
                 onTap: _setCover,
                 small: true,
               ),
@@ -2356,13 +2836,16 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 72,
+            height: 70,
             child: _timeline.isEmpty
                 ? Center(
                     child: TextButton.icon(
                       onPressed: _choosePhotos,
-                      icon: const Icon(Icons.add_photo_alternate_rounded),
-                      label: const Text('从图库添加照片或视频'),
+                      icon: const Icon(
+                        Icons.add_photo_alternate_outlined,
+                        size: 18,
+                      ),
+                      label: const Text('从图库添加照片或导入视频'),
                     ),
                   )
                 : ListView.separated(
@@ -2375,18 +2858,18 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                       final frameRows = _frames[item.video.id] ?? const [];
                       return InkWell(
                         onTap: () => _selectClip(item),
-                        borderRadius: BorderRadius.circular(13),
+                        borderRadius: BorderRadius.circular(11),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 160),
-                          width: (item.length * 50).clamp(92, 190),
+                          width: (item.length * 48).clamp(88, 180),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFE7EDF6),
-                            borderRadius: BorderRadius.circular(13),
+                            color: AppTheme.surfaceSoft,
+                            borderRadius: BorderRadius.circular(11),
                             border: Border.all(
                               color: selected
-                                  ? _editorBlue
-                                  : const Color(0xFFE3EAF3),
-                              width: selected ? 2 : 1,
+                                  ? AppTheme.accent
+                                  : AppTheme.line,
+                              width: selected ? 2 : 0.75,
                             ),
                           ),
                           clipBehavior: Clip.antiAlias,
@@ -2402,19 +2885,19 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                                 )
                               else
                                 const ColoredBox(
-                                  color: Color(0xFFE7EDF6),
+                                  color: AppTheme.surfaceSoft,
                                   child: Icon(
-                                    Icons.movie_rounded,
-                                    color: _editorBlue,
+                                    Icons.movie_outlined,
+                                    color: AppTheme.muted,
                                   ),
                                 ),
                               Align(
                                 alignment: Alignment.bottomCenter,
                                 child: Container(
-                                  height: 22,
-                                  color: const Color(0xCC1C2940),
+                                  height: 20,
+                                  color: const Color(0xAA141C27),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
+                                    horizontal: 6,
                                   ),
                                   child: Row(
                                     children: [
@@ -2426,7 +2909,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                                           style: const TextStyle(
                                             color: Colors.white,
                                             fontSize: 10,
-                                            fontWeight: FontWeight.w700,
+                                            fontWeight: FontWeight.w600,
                                           ),
                                         ),
                                       ),
@@ -2442,41 +2925,36 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
                                 ),
                               ),
                               if (item.effect != _VideoEffect.original)
-                                Positioned(
-                                  right: 5,
-                                  top: 4,
+                                const Positioned(
+                                  left: 5,
+                                  top: 5,
                                   child: Icon(
                                     Icons.auto_awesome_rounded,
                                     color: Colors.white,
-                                    size: 14,
+                                    size: 13,
                                   ),
                                 ),
-                              Positioned(
-                                right: 3,
-                                top: 3,
-                                child: Tooltip(
-                                  message: '删除片段',
-                                  child: Material(
-                                    color: Colors.white,
-                                    shape: const CircleBorder(),
-                                    child: IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      constraints:
-                                          const BoxConstraints.tightFor(
-                                            width: 28,
-                                            height: 28,
-                                          ),
-                                      padding: EdgeInsets.zero,
-                                      onPressed: () => _deleteClip(item),
-                                      icon: const Icon(
+                              if (selected)
+                                Positioned(
+                                  right: 4,
+                                  top: 4,
+                                  child: GestureDetector(
+                                    onTap: () => _deleteClip(item),
+                                    child: Container(
+                                      width: 22,
+                                      height: 22,
+                                      decoration: const BoxDecoration(
+                                        color: Color(0x99141C27),
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: const Icon(
                                         Icons.close_rounded,
-                                        color: Color(0xFFE45D72),
-                                        size: 17,
+                                        color: Colors.white,
+                                        size: 14,
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
@@ -2514,8 +2992,8 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
             _TrackLane(
               label: '音频',
               icon: Icons.music_note_rounded,
-              color: const Color(0xFF9A80DF),
-              title: _audio?.name ?? '＋ 添加音频',
+              color: AppTheme.accent,
+              title: _audio?.name ?? '添加背景音频',
               onTap: () => _openTool('audio'),
               active: _audio != null,
             ),
@@ -2523,7 +3001,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
               _TrackLane(
                 label: '文字/贴纸',
                 icon: Icons.title_rounded,
-                color: _editorPink,
+                color: AppTheme.ink,
                 title: '${_overlays.length} 个画面元素',
                 onTap: () => _openTool(
                   _overlays.any((item) => item.type == 'text')
@@ -2536,7 +3014,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
               _TrackLane(
                 label: '画中画',
                 icon: Icons.picture_in_picture_alt_rounded,
-                color: _editorBlue,
+                color: AppTheme.accent,
                 title: _pip!.video.filename,
                 onTap: () => _openTool('pip'),
                 active: true,
@@ -2547,7 +3025,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
               padding: const EdgeInsets.only(top: 4),
               child: Row(
                 children: [
-                  const Icon(Icons.image_rounded, size: 14, color: _editorPink),
+                  const Icon(Icons.image_outlined, size: 14, color: AppTheme.accent),
                   const SizedBox(width: 5),
                   Text(
                     '封面 · ${_fmt(_coverTime)}',
@@ -2610,76 +3088,47 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
 
   Widget _buildToolBar() {
     const tools = [
-      ('edit', '剪辑', Icons.content_cut_rounded, Color(0xFFEAF1FF), _editorBlue),
-      (
-        'audio',
-        '音频',
-        Icons.music_note_rounded,
-        Color(0xFFF0E9FF),
-        Color(0xFF8B70D5),
-      ),
-      ('text', '文本', Icons.title_rounded, Color(0xFFFFEEF3), _editorPink),
-      (
-        'sticker',
-        '贴纸',
-        Icons.emoji_emotions_rounded,
-        Color(0xFFFFF4DA),
-        Color(0xFFE5A735),
-      ),
-      (
-        'pip',
-        '画中画',
-        Icons.picture_in_picture_alt_rounded,
-        Color(0xFFE6F7F3),
-        Color(0xFF38A894),
-      ),
-      (
-        'effect',
-        '特效',
-        Icons.auto_awesome_rounded,
-        Color(0xFFFFEEF3),
-        _editorPink,
-      ),
-      (
-        'material',
-        '素材',
-        Icons.dashboard_rounded,
-        Color(0xFFEAF1FF),
-        _editorBlue,
-      ),
+      ('edit', '剪辑', Icons.content_cut_rounded),
+      ('audio', '音频', Icons.music_note_rounded),
+      ('text', '文本', Icons.title_rounded),
+      ('sticker', '贴纸', Icons.emoji_emotions_outlined),
+      ('pip', '画中画', Icons.picture_in_picture_alt_rounded),
+      ('effect', '滤镜', Icons.auto_fix_high_rounded),
+      ('material', '素材', Icons.grid_view_rounded),
     ];
     return SizedBox(
-      height: 88,
+      height: 82,
       child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         scrollDirection: Axis.horizontal,
         itemCount: tools.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 11),
+        separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (context, index) {
           final tool = tools[index];
           return InkWell(
             onTap: () => _openTool(tool.$1),
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(14),
             child: SizedBox(
-              width: 58,
+              width: 52,
               child: Column(
                 children: [
                   Container(
-                    width: 46,
-                    height: 46,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
-                      color: tool.$4,
-                      borderRadius: BorderRadius.circular(17),
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.line, width: 0.75),
                     ),
-                    child: Icon(tool.$3, color: tool.$5, size: 25),
+                    child: Icon(tool.$3, color: _editorInk, size: 21),
                   ),
                   const SizedBox(height: 5),
                   Text(
                     tool.$2,
                     style: const TextStyle(
-                      color: _editorInk,
+                      color: _editorMuted,
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ],
@@ -2696,21 +3145,26 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
       color: const Color(0x550D1930),
       child: Center(
         child: Container(
-          padding: const EdgeInsets.all(22),
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 22),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: AppTheme.line, width: 0.75),
           ),
-          child: const Column(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircularProgressIndicator(color: _editorBlue),
-              SizedBox(height: 12),
+              const CircularProgressIndicator(
+                color: AppTheme.accent,
+                strokeWidth: 2.5,
+              ),
+              const SizedBox(height: 14),
               Text(
-                '正在准备素材…',
-                style: TextStyle(
+                _busyMessage,
+                style: const TextStyle(
                   color: _editorInk,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
                 ),
               ),
             ],
@@ -2834,18 +3288,19 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => InkWell(
     onTap: onTap,
-    borderRadius: BorderRadius.circular(16),
+    borderRadius: BorderRadius.circular(999),
     child: Container(
-      width: small ? 32 : 42,
-      height: small ? 32 : 42,
+      width: small ? 32 : 36,
+      height: small ? 32 : 36,
       decoration: BoxDecoration(
-        color: dark ? const Color(0x88000000) : Colors.white,
-        borderRadius: BorderRadius.circular(small ? 12 : 16),
+        color: dark ? const Color(0x88000000) : AppTheme.surface,
+        shape: BoxShape.circle,
+        border: dark ? null : Border.all(color: AppTheme.line, width: 0.75),
       ),
       child: Icon(
         icon,
         color: dark ? Colors.white : _editorInk,
-        size: small ? 18 : 23,
+        size: small ? 17 : 20,
       ),
     ),
   );
@@ -2867,42 +3322,33 @@ class _SmallAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 3),
-    child: InkWell(
-      onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(15),
-      child: SizedBox(
-        width: 46,
-        child: Column(
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: emphasized && enabled
-                    ? _editorBlue
-                    : const Color(0xFFEAF0F7),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Icon(
-                icon,
-                size: 21,
-                color: emphasized && enabled
-                    ? Colors.white
-                    : enabled
-                    ? _editorBlue
-                    : const Color(0xFFB8C2D0),
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 9,
-                color: enabled ? _editorMuted : const Color(0xFFB8C2D0),
-              ),
-            ),
-          ],
+    padding: const EdgeInsets.only(left: 6),
+    child: Tooltip(
+      message: label,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          width: emphasized ? 36 : 32,
+          height: emphasized ? 36 : 32,
+          decoration: BoxDecoration(
+            color: emphasized && enabled
+                ? AppTheme.ink
+                : AppTheme.surface,
+            shape: BoxShape.circle,
+            border: emphasized && enabled
+                ? null
+                : Border.all(color: AppTheme.line, width: 0.75),
+          ),
+          child: Icon(
+            icon,
+            size: emphasized ? 20 : 17,
+            color: emphasized && enabled
+                ? Colors.white
+                : enabled
+                ? _editorInk
+                : AppTheme.subtle,
+          ),
         ),
       ),
     ),
@@ -2921,12 +3367,12 @@ class _ToolPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ActionChip(
-    avatar: Icon(icon, color: _editorBlue, size: 18),
-    label: Text(label),
+    avatar: Icon(icon, color: AppTheme.accent, size: 17),
+    label: Text(label, style: const TextStyle(color: AppTheme.ink, fontSize: 13)),
     onPressed: onTap,
-    backgroundColor: const Color(0xFFF4F7FC),
-    side: BorderSide.none,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+    backgroundColor: AppTheme.surfaceSoft,
+    side: const BorderSide(color: AppTheme.line, width: 0.75),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
   );
 }
 
@@ -2945,13 +3391,14 @@ class _WideEditorButton extends StatelessWidget {
     width: double.infinity,
     child: FilledButton.icon(
       onPressed: onPressed,
-      icon: Icon(icon),
-      label: Text(label),
+      icon: Icon(icon, size: 18),
+      label: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
       style: FilledButton.styleFrom(
-        backgroundColor: _editorBlue,
+        backgroundColor: AppTheme.ink,
         foregroundColor: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        padding: const EdgeInsets.symmetric(vertical: 13),
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        padding: const EdgeInsets.symmetric(vertical: 14),
       ),
     ),
   );
@@ -3008,23 +3455,23 @@ class _TrackLane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 4),
+    padding: const EdgeInsets.only(top: 6),
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(11),
+      borderRadius: BorderRadius.circular(10),
       child: Row(
         children: [
           SizedBox(
-            width: 74,
+            width: 72,
             child: Row(
               children: [
-                Icon(icon, size: 14, color: color),
+                Icon(icon, size: 14, color: active ? color : AppTheme.muted),
                 const SizedBox(width: 4),
                 Flexible(
                   child: Text(
                     label,
                     maxLines: 1,
-                    style: const TextStyle(color: _editorMuted, fontSize: 10),
+                    style: const TextStyle(color: _editorMuted, fontSize: 11),
                   ),
                 ),
               ],
@@ -3032,23 +3479,21 @@ class _TrackLane extends StatelessWidget {
           ),
           Expanded(
             child: Container(
-              height: 23,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              height: 24,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               alignment: Alignment.centerLeft,
               decoration: BoxDecoration(
-                color: active
-                    ? color.withValues(alpha: .16)
-                    : const Color(0xFFF3F6FA),
+                color: active ? AppTheme.accentSoft : AppTheme.surfaceSoft,
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                active ? title : title,
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: active ? color : _editorMuted,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
+                  color: active ? AppTheme.accent : _editorMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ),
@@ -3059,25 +3504,38 @@ class _TrackLane extends StatelessWidget {
   );
 }
 
-class _GuideLine extends StatelessWidget {
-  const _GuideLine({required this.icon, required this.text});
-  final IconData icon;
-  final String text;
+class _AiModeChip extends StatelessWidget {
+  const _AiModeChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, color: _editorBlue, size: 20),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(color: _editorInk, height: 1.4),
-          ),
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: selected ? AppTheme.ink : AppTheme.surfaceSoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: selected ? AppTheme.ink : AppTheme.line,
+          width: 0.75,
         ),
-      ],
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: selected ? Colors.white : AppTheme.ink,
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
     ),
   );
 }

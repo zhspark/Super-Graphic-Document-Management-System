@@ -145,14 +145,14 @@ class _HomeBookCarouselState extends State<HomeBookCarousel> {
       margin: const EdgeInsets.only(bottom: 18),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       decoration: BoxDecoration(
-        gradient: MBTheme.stageGradient,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFE1EAF4)),
-        boxShadow: [
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE5EAF0), width: 0.75),
+        boxShadow: const [
           BoxShadow(
-            color: const Color(0xFF17365C).withValues(alpha: 0.10),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            color: Color(0x0A182230),
+            blurRadius: 16,
+            offset: Offset(0, 6),
           ),
         ],
       ),

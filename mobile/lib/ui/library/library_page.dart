@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/api_client.dart';
+import '../app_theme.dart';
 import '../compo_wave_background.dart';
 import 'all_photos_view.dart';
 import 'library_sort_mode.dart';
@@ -131,7 +133,6 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final tabIndicator = Theme.of(context).colorScheme.primary;
     return DefaultTabController(
       length: 4,
       child: Scaffold(
@@ -139,16 +140,34 @@ class _LibraryPageState extends State<LibraryPage> {
         extendBody: true,
         appBar: AppBar(
           backgroundColor: kCompoWavePageBase,
-          foregroundColor: Colors.black87,
+          foregroundColor: AppTheme.ink,
           elevation: 0,
           shadowColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           scrolledUnderElevation: 0,
-          title: const Text('图库'),
+          title: const Text(
+            '图库',
+            style: TextStyle(
+              color: AppTheme.ink,
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           bottom: TabBar(
-            labelColor: Colors.black87,
-            unselectedLabelColor: Colors.black45,
-            indicatorColor: tabIndicator,
+            labelColor: AppTheme.ink,
+            unselectedLabelColor: AppTheme.muted,
+            labelStyle: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+            unselectedLabelStyle: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w400,
+            ),
+            indicatorColor: AppTheme.ink,
+            indicatorWeight: 2,
+            indicatorSize: TabBarIndicatorSize.label,
+            dividerColor: AppTheme.line,
             tabs: const [
               Tab(text: '时间'),
               Tab(text: '地点'),
@@ -158,39 +177,77 @@ class _LibraryPageState extends State<LibraryPage> {
           ),
         ),
         body: CompoWaveBackground(
-          child: TabBarView(
+          child: Stack(
             children: [
-              AllPhotosView(
-                refreshTick: _refreshTick,
-                sortMode: LibrarySortMode.time,
-                onSelectionModeChanged: _handleSelectionModeChanged,
+              TabBarView(
+                children: [
+                  AllPhotosView(
+                    refreshTick: _refreshTick,
+                    sortMode: LibrarySortMode.time,
+                    onSelectionModeChanged: _handleSelectionModeChanged,
+                  ),
+                  AllPhotosView(
+                    refreshTick: _refreshTick,
+                    sortMode: LibrarySortMode.location,
+                    onSelectionModeChanged: _handleSelectionModeChanged,
+                  ),
+                  AllPhotosView(
+                    refreshTick: _refreshTick,
+                    sortMode: LibrarySortMode.people,
+                    onSelectionModeChanged: _handleSelectionModeChanged,
+                  ),
+                  _SharedVideoGallery(refreshTick: _refreshTick),
+                ],
               ),
-              AllPhotosView(
-                refreshTick: _refreshTick,
-                sortMode: LibrarySortMode.location,
-                onSelectionModeChanged: _handleSelectionModeChanged,
-              ),
-              AllPhotosView(
-                refreshTick: _refreshTick,
-                sortMode: LibrarySortMode.people,
-                onSelectionModeChanged: _handleSelectionModeChanged,
-              ),
-              _SharedVideoGallery(refreshTick: _refreshTick),
+              if (!_inSelectionMode)
+                Positioned(
+                  right: 20,
+                  bottom: AppTheme.floatingAboveNavBottom(context),
+                  child: ClipOval(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: AppTheme.glassBlur,
+                        sigmaY: AppTheme.glassBlur,
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: _pickAndUpload,
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              color: AppTheme.surfaceFrosted,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: AppTheme.line,
+                                width: 0.75,
+                              ),
+                              boxShadow: AppTheme.softShadow,
+                            ),
+                            child: _uploading
+                                ? const Padding(
+                                    padding: EdgeInsets.all(15),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: AppTheme.ink,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.add,
+                                    color: AppTheme.ink,
+                                    size: 24,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
-        floatingActionButton: _inSelectionMode
-            ? null
-            : FloatingActionButton(
-                onPressed: _pickAndUpload,
-                child: _uploading
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.add),
-              ),
       ),
     );
   }
@@ -274,29 +331,65 @@ class _SharedVideoGalleryState extends State<_SharedVideoGallery> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_videos.isEmpty)
       return const Center(child: Text('图库还没有视频。请到剪辑页导入视频素材。'));
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 100),
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
       itemCount: _videos.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (c, i) {
         final v = _videos[i];
-        return ListTile(
-          leading: const Icon(Icons.movie_outlined),
-          title: Text(v.filename),
-          subtitle: Text(v.durationLabel),
-          trailing: _deletingVideoId == v.id
-              ? const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : IconButton(
-                  tooltip: '删除视频',
-                  onPressed: () => _deleteVideo(v.id, v.filename),
-                  icon: const Icon(Icons.delete_outline_rounded),
-                ),
-          onTap: () => Navigator.of(
-            context,
-          ).push(MaterialPageRoute(builder: (_) => VideoPreviewPage(video: v))),
+        return Container(
+          decoration: AppTheme.surfaceCard(radius: 14),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
+            leading: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceSoft,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: const Icon(
+                Icons.movie_outlined,
+                color: AppTheme.ink,
+                size: 20,
+              ),
+            ),
+            title: Text(
+              v.filename,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AppTheme.ink,
+                fontWeight: FontWeight.w500,
+                fontSize: 14.5,
+              ),
+            ),
+            subtitle: Text(
+              v.durationLabel,
+              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+            ),
+            trailing: _deletingVideoId == v.id
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : IconButton(
+                    tooltip: '删除视频',
+                    onPressed: () => _deleteVideo(v.id, v.filename),
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: AppTheme.muted,
+                      size: 20,
+                    ),
+                  ),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => VideoPreviewPage(video: v)),
+            ),
+          ),
         );
       },
     );

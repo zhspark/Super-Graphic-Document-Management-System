@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../models/memory_book.dart';
 import '../../models/video.dart';
 import '../../services/api_client.dart';
+import '../chat_ui_state.dart';
 import 'memory_book_theme.dart';
 
 /// 新建 / 编辑回忆书：照片与视频混排，只有照片生成配文。
@@ -234,12 +235,17 @@ class _MemoryBookEditorPageState extends State<MemoryBookEditorPage> {
     }
     setState(() => _busy = true);
     try {
+      String personality = 'gentle';
+      try {
+        personality = context.read<ChatUiState>().personality.apiValue;
+      } catch (_) {}
       // 只把照片交给视觉模型；视频不生成文案。
       final lines = await context.read<ApiClient>().generateBookCaptions(
         photoIds,
         voice: _voice,
         title: _titleController.text,
         context: _subtitleController.text,
+        personality: personality,
       );
       if (lines.isEmpty) {
         if (mounted) {

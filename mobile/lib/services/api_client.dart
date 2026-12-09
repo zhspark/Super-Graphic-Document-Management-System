@@ -546,6 +546,8 @@ class ApiClient {
     List<String>? personNames,
     DateTime? takenAt,
     String? location,
+    double? latitude,
+    double? longitude,
     String? description,
   }) async {
     final payload = <String, dynamic>{};
@@ -557,6 +559,10 @@ class ApiClient {
     }
     if (location != null) {
       payload['location'] = location;
+    }
+    if (latitude != null && longitude != null) {
+      payload['latitude'] = latitude;
+      payload['longitude'] = longitude;
     }
     if (description != null) {
       payload['description'] = description;
@@ -576,6 +582,24 @@ class ApiClient {
     throw ApiException(
       'PATCH /api/photos/$photoId/enhanced failed: ${response.statusCode}',
       response.body,
+    );
+  }
+
+  /// 批量为图库照片设置地点与经纬度坐标
+  Future<Map<String, dynamic>> batchSetPhotoLocation({
+    required List<int> photoIds,
+    required String location,
+    double? latitude,
+    double? longitude,
+  }) async {
+    return postJson(
+      '/api/photos/location',
+      body: {
+        'photo_ids': photoIds,
+        'location': location,
+        if (latitude != null) 'latitude': latitude,
+        if (longitude != null) 'longitude': longitude,
+      },
     );
   }
 
@@ -603,19 +627,23 @@ class ApiClient {
     return formData;
   }
 
-  /// Bot 对话：请求后端代理 SiliconFlow chat/completions，返回助手回复内容。
+  /// Bot 对话：请求后端代理 DeepSeek chat/completions，返回助手回复内容。
   /// [messages] 为历史消息列表，每项含 role（user/assistant）与 content。
   /// [personContext] 可选，当前聚焦的人物名，用于后端增强 prompt。
   Future<BotChatResult> botChat(
     List<Map<String, String>> messages, {
     String? personContext,
     List<int> photoIds = const [],
+    List<int> videoIds = const [],
+    String personality = 'gentle',
   }) async {
     final body = <String, dynamic>{
       'messages': messages,
       if (personContext != null && personContext.isNotEmpty)
         'person_context': personContext,
       if (photoIds.isNotEmpty) 'photo_ids': photoIds,
+      if (videoIds.isNotEmpty) 'video_ids': videoIds,
+      'personality': personality,
     };
     final data = await postJson('/api/ai/chat', body: body);
     final content = data['content'] as String? ?? '';
@@ -630,7 +658,12 @@ class ApiClient {
         }
       }
     }
-    return BotChatResult(content: content, photos: photos);
+    final rawVideo = data['video'];
+    VideoItem? video;
+    if (rawVideo is Map) {
+      video = VideoItem.fromJson(Map<String, dynamic>.from(rawVideo));
+    }
+    return BotChatResult(content: content, photos: photos, video: video);
   }
 
   Future<void> delete(String path) async {
@@ -793,6 +826,30 @@ class ApiClient {
     },
   );
 
+  Future<AiAutoVideoResult> aiAutoEditVideo({
+    required String prompt,
+    List<int> photoIds = const [],
+    List<int> videoIds = const [],
+    bool autoPickPhotos = true,
+    int maxPhotos = 8,
+    String quality = '1080p',
+    String personality = 'gentle',
+  }) async {
+    final data = await postJson(
+      '/api/videos/ai-auto-edit',
+      body: {
+        'prompt': prompt,
+        'photo_ids': photoIds,
+        'video_ids': videoIds,
+        'auto_pick_photos': autoPickPhotos,
+        'max_photos': maxPhotos,
+        'quality': quality,
+        'personality': personality,
+      },
+    );
+    return AiAutoVideoResult.fromJson(data);
+  }
+
   Future<Map<String, dynamic>> extractEditorAudio(
     int videoId,
     double start,
@@ -806,6 +863,7 @@ class ApiClient {
     required String voice,
     String title = '',
     String context = '',
+    String personality = 'gentle',
   }) async {
     final d = await postJson(
       '/api/ai/book-captions',
@@ -814,6 +872,7 @@ class ApiClient {
         'voice': voice,
         'title': title,
         'context': context,
+        'personality': personality,
       },
     );
     return (d['captions'] as List? ?? const [])
@@ -884,9 +943,58 @@ class ApiClient {
 }
 
 class BotChatResult {
-  const BotChatResult({required this.content, this.photos = const []});
+  const BotChatResult({
+    required this.content,
+    this.photos = const [],
+    this.video,
+  });
 
   final String content;
+  final List<BotChatPhoto> photos;
+  final VideoItem? video;
+}
+
+class AiAutoVideoResult {
+  const AiAutoVideoResult({
+    required this.video,
+    required this.summary,
+    required this.effect,
+    this.clips = const [],
+    this.overlays = const [],
+    this.photos = const [],
+  });
+
+  factory AiAutoVideoResult.fromJson(Map<String, dynamic> json) {
+    final rawVideo = json['video'] is Map
+        ? Map<String, dynamic>.from(json['video'] as Map)
+        : const <String, dynamic>{};
+    final rawClips = (json['clips'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rawOverlays = (json['overlays'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rawPhotos = (json['photos'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => BotChatPhoto.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    return AiAutoVideoResult(
+      video: VideoItem.fromJson(rawVideo),
+      summary: (json['summary'] ?? '').toString(),
+      effect: (json['effect'] ?? 'original').toString(),
+      clips: rawClips,
+      overlays: rawOverlays,
+      photos: rawPhotos,
+    );
+  }
+
+  final VideoItem video;
+  final String summary;
+  final String effect;
+  final List<Map<String, dynamic>> clips;
+  final List<Map<String, dynamic>> overlays;
   final List<BotChatPhoto> photos;
 }
 

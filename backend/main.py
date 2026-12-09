@@ -235,6 +235,7 @@ from mongo_enhanced import (
     extract_people,
     extract_taken_at,
     extract_location_name,
+    extract_location_geo,
     patch_enhanced,
     set_default_location_time_if_missing,
     upsert_memory_card,
@@ -859,6 +860,8 @@ class PhotoAdvancedRead(BaseModel):
     url: str
     person_names: List[str] = []
     location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     taken_at: Optional[datetime] = None
 
 
@@ -876,6 +879,8 @@ class AIChatRequest(BaseModel):
     messages: List[AIChatMessage]
     person_context: Optional[str] = None  # 可选：当前对话聚焦的人物名，用于增强 prompt
     photo_ids: List[int] = []
+    video_ids: List[int] = []
+    personality: Optional[str] = "gentle"
 
 
 class SmartSearchPhoto(BaseModel):
@@ -890,6 +895,7 @@ class SmartSearchPhoto(BaseModel):
 class AIChatResponse(BaseModel):
     content: str
     photos: Optional[List[SmartSearchPhoto]] = None
+    video: Optional[Dict[str, Any]] = None
 
 
 def resolve_library_paths(library_root: str) -> Dict[str, Path]:
@@ -1246,6 +1252,318 @@ async def stream_logs(request: Request):
     return StreamingResponse(log_streamer(request), media_type="text/event-stream")
 
 
+import math
+
+_CHINA_PI = math.pi
+_CHINA_AXIS = 6378245.0
+_CHINA_EE = 0.00669342162296594323
+
+
+def _out_of_china(lat: float, lng: float) -> bool:
+    return not (72.004 <= lng <= 137.8347 and 0.8293 <= lat <= 55.8271)
+
+
+def _transform_lat(x: float, y: float) -> float:
+    ret = (
+        -100.0
+        + 2.0 * x
+        + 3.0 * y
+        + 0.2 * y * y
+        + 0.1 * x * y
+        + 0.2 * math.sqrt(abs(x))
+    )
+    ret += (20.0 * math.sin(6.0 * x * _CHINA_PI) + 20.0 * math.sin(2.0 * x * _CHINA_PI)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(y * _CHINA_PI) + 40.0 * math.sin(y / 3.0 * _CHINA_PI)) * 2.0 / 3.0
+    ret += (160.0 * math.sin(y / 12.0 * _CHINA_PI) + 320.0 * math.sin(y * _CHINA_PI / 30.0)) * 2.0 / 3.0
+    return ret
+
+
+def _transform_lng(x: float, y: float) -> float:
+    ret = (
+        300.0
+        + x
+        + 2.0 * y
+        + 0.1 * x * x
+        + 0.1 * x * y
+        + 0.1 * math.sqrt(abs(x))
+    )
+    ret += (20.0 * math.sin(6.0 * x * _CHINA_PI) + 20.0 * math.sin(2.0 * x * _CHINA_PI)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(x * _CHINA_PI) + 40.0 * math.sin(x / 3.0 * _CHINA_PI)) * 2.0 / 3.0
+    ret += (150.0 * math.sin(x / 12.0 * _CHINA_PI) + 300.0 * math.sin(x / 30.0 * _CHINA_PI)) * 2.0 / 3.0
+    return ret
+
+
+def _wgs84_to_gcj02(lat: float, lng: float) -> tuple[float, float]:
+    if _out_of_china(lat, lng):
+        return (lat, lng)
+    d_lat = _transform_lat(lng - 105.0, lat - 35.0)
+    d_lng = _transform_lng(lng - 105.0, lat - 35.0)
+    rad_lat = lat / 180.0 * _CHINA_PI
+    magic = math.sin(rad_lat)
+    magic = 1.0 - _CHINA_EE * magic * magic
+    sqrt_magic = math.sqrt(magic)
+    d_lat = (d_lat * 180.0) / ((_CHINA_AXIS * (1.0 - _CHINA_EE)) / (magic * sqrt_magic) * _CHINA_PI)
+    d_lng = (d_lng * 180.0) / (_CHINA_AXIS / sqrt_magic * math.cos(rad_lat) * _CHINA_PI)
+    return (lat + d_lat, lng + d_lng)
+
+
+def _gcj02_to_wgs84(lat: float, lng: float) -> tuple[float, float]:
+    if _out_of_china(lat, lng):
+        return (lat, lng)
+    g_lat, g_lng = _wgs84_to_gcj02(lat, lng)
+    return (lat * 2.0 - g_lat, lng * 2.0 - g_lng)
+
+
+# Built-in GCJ-02 coordinates for common Chinese cities, scenic spots, and major world cities
+# so search & reverse-geocoding always work even without an Amap key or external network.
+_BUILTIN_PLACES: List[tuple[str, str, str, float, float]] = [
+    ("北京市", "北京 故宫 天安门 王府井 三里屯朝阳", "中国北京 · 首都核心区", 39.908823, 116.397470),
+    ("北京天安门", "天安门广场 北京", "北京市东城区东长安街", 39.908722, 116.397499),
+    ("北京故宫博物院", "故宫 紫禁城 北京", "北京市东城区景山前街4号", 39.916345, 116.397155),
+    ("北京水立方（国家游泳中心）", "水立方 鸟巢 奥林匹克公园 北京", "北京市朝阳区天辰东路11号", 39.991808, 116.390264),
+    ("北京鸟巢（国家体育场）", "鸟巢 奥林匹克公园 北京", "北京市朝阳区国家体育场南路1号", 39.992943, 116.396511),
+    ("北京颐和园", "颐和园 海淀 北京", "北京市海淀区新建宫门路19号", 39.999982, 116.275544),
+    ("北京八达岭长城", "长城 八达岭 延庆 北京", "北京市延庆区G6京藏高速58号出口", 40.359760, 116.016867),
+    ("上海市", "上海 外滩 陆家嘴 静安 浦东", "中国上海 · 黄浦区", 31.230416, 121.473701),
+    ("上海外滩", "外滩 黄浦江 上海", "上海市黄浦区中山东一路", 31.239666, 121.490599),
+    ("上海东方明珠", "东方明珠 陆家嘴 浦东 上海", "上海市浦东新区世纪大道1号", 31.239689, 121.499755),
+    ("上海迪士尼度假区", "迪士尼 浦东 上海", "上海市浦东新区川沙新镇", 31.141269, 121.661574),
+    ("南京市", "南京 新街口 鼓楼 玄武", "江苏省南京市", 32.060255, 118.796877),
+    ("南京玄武湖公园", "玄武湖 南京站 神策门 南京", "江苏省南京市玄武区玄武巷1号", 32.073680, 118.794580),
+    ("南京夫子庙", "夫子庙 秦淮河 老门东 南京", "江苏省南京市秦淮区贡院街152号", 32.020960, 118.789080),
+    ("南京中山陵", "中山陵 紫金山 钟山 南京", "江苏省南京市玄武区石象路7号", 32.064800, 118.854800),
+    ("广州市", "广州 珠江新城 广州塔 天河", "广东省广州市", 23.129112, 113.264385),
+    ("广州塔", "小蛮腰 广州塔 海珠 广州", "广东省广州市海珠区阅江西路222号", 23.106470, 113.324520),
+    ("深圳市", "深圳 南山 福田 罗湖 深圳湾", "广东省深圳市", 22.543099, 114.057868),
+    ("杭州市", "杭州 西湖 钱塘 武林", "浙江省杭州市", 30.274085, 120.155070),
+    ("杭州西湖风景区", "西湖 断桥 雷峰塔 杭州", "浙江省杭州市西湖区龙井路1号", 30.242945, 120.148732),
+    ("成都市", "成都 春熙路 太古里 锦里 宽窄巷子", "四川省成都市", 30.572269, 104.066541),
+    ("重庆市", "重庆 解放碑 洪崖洞 朝天门", "中国重庆", 29.563010, 106.551557),
+    ("重庆洪崖洞", "洪崖洞 解放碑 渝中 重庆", "重庆市渝中区嘉陵江滨江路88号", 29.562130, 106.578910),
+    ("西安市", "西安 钟楼 大雁塔 兵马俑 城墙", "陕西省西安市", 34.341574, 108.939770),
+    ("武汉市", "武汉 黄鹤楼 江汉路 东湖", "湖北省武汉市", 30.593099, 114.305393),
+    ("长沙市", "长沙 五一广场 橘子洲 岳麓山", "湖南省长沙市", 28.228209, 112.938814),
+    ("苏州市", "苏州 拙政园 平江路 金鸡湖", "江苏省苏州市", 31.298979, 120.585294),
+    ("厦门市", "厦门 鼓浪屿 曾厝垵 环岛路", "福建省厦门市", 24.479834, 118.089425),
+    ("厦门鼓浪屿", "鼓浪屿 厦门", "福建省厦门市思明区", 24.444590, 118.067220),
+    ("青岛市", "青岛 栈桥 五四广场 八大关", "山东省青岛市", 36.067108, 120.382609),
+    ("三亚市", "三亚 亚龙湾 天涯海角 海棠湾", "海南省三亚市", 18.252847, 109.511909),
+    ("海口市", "海口 海南", "海南省海口市", 20.044002, 110.198293),
+    ("丽江市", "丽江 古城 玉龙雪山 束河", "云南省丽江市", 26.855047, 100.227750),
+    ("大理市", "大理 洱海 苍山 古城", "云南省大理白族自治州", 25.606486, 100.267638),
+    ("昆明市", "昆明 滇池 云南", "云南省昆明市", 25.038900, 102.718300),
+    ("哈尔滨市", "哈尔滨 冰雪大世界 中央大街 索菲亚", "黑龙江省哈尔滨市", 45.803775, 126.534967),
+    ("沈阳市", "沈阳 故宫", "辽宁省沈阳市", 41.805699, 123.431472),
+    ("大连市", "大连 星海广场", "辽宁省大连市", 38.914003, 121.614682),
+    ("天津市", "天津 天津之眼 意式风情区", "中国天津", 39.084158, 117.200983),
+    ("郑州市", "郑州 河南", "河南省郑州市", 34.746600, 113.625368),
+    ("济南市", "济南 趵突泉 大明湖", "山东省济南市", 36.651216, 117.120098),
+    ("合肥市", "合肥 安徽", "安徽省合肥市", 31.820587, 117.227239),
+    ("南昌市", "南昌 滕王阁 江西", "江西省南昌市", 28.682892, 115.858198),
+    ("福州市", "福州 三坊七巷 福建", "福建省福州市", 26.074508, 119.296494),
+    ("南宁市", "南宁 广西", "广西壮族自治区南宁市", 22.817002, 108.366543),
+    ("桂林市", "桂林 阳朔 漓江 象鼻山", "广西壮族自治区桂林市", 25.273566, 110.290195),
+    ("贵阳市", "贵阳 贵州", "贵州省贵阳市", 26.647661, 106.630154),
+    ("太原市", "太原 山西", "山西省太原市", 37.870590, 112.548879),
+    ("石家庄市", "石家庄 河北", "河北省石家庄市", 38.042307, 114.514860),
+    ("兰州市", "兰州 中山桥 甘肃", "甘肃省兰州市", 36.061089, 103.834303),
+    ("西宁市", "西宁 青海", "青海省西宁市", 36.617144, 101.778223),
+    ("银川市", "银川 宁夏", "宁夏回族自治区银川市", 38.487194, 106.230909),
+    ("乌鲁木齐市", "乌鲁木齐 新疆 天山", "新疆维吾尔自治区乌鲁木齐市", 43.825592, 87.616848),
+    ("拉萨市", "拉萨 布达拉宫 西藏", "西藏自治区拉萨市", 29.654890, 91.172110),
+    ("呼和浩特市", "呼和浩特 内蒙古", "内蒙古自治区呼和浩特市", 40.842585, 111.749181),
+    ("长春市", "长春 吉林", "吉林省长春市", 43.817072, 125.323544),
+    ("香港特别行政区", "香港 维多利亚港 尖沙咀 中环", "中国香港", 22.319304, 114.169361),
+    ("澳门特别行政区", "澳门 大三巴 氹仔", "中国澳门", 22.198745, 113.543873),
+    ("台北市", "台北 101 淡水", "中国台湾台北市", 25.032969, 121.565418),
+    ("珠海市", "珠海 长隆 情侣路", "广东省珠海市", 22.270715, 113.576726),
+    ("无锡市", "无锡 太湖 灵山", "江苏省无锡市", 31.491169, 120.311910),
+    ("扬州市", "扬州 瘦西湖", "江苏省扬州市", 32.394210, 119.412966),
+    ("宁波市", "宁波 浙江", "浙江省宁波市", 29.868336, 121.543990),
+    ("张家界市", "张家界 天门山 武陵源", "湖南省张家界市", 29.117096, 110.479191),
+    ("黄山风景区", "黄山 迎客松 安徽", "安徽省黄山市黄山区", 30.132900, 118.174800),
+    ("九寨沟风景区", "九寨沟 阿坝 四川", "四川省阿坝藏族羌族自治州九寨沟县", 33.260040, 103.918600),
+    ("秦皇岛市", "秦皇岛 北戴河 阿那亚 山海关", "河北省秦皇岛市", 39.935377, 119.600492),
+    ("东京", "日本 东京 涩谷 新宿 浅草", "日本东京都", 35.676192, 139.650311),
+    ("京都", "日本 京都 清水寺 岚山", "日本京都府", 35.011564, 135.768149),
+    ("首尔", "韩国 首尔 明洞 弘大", "韩国首尔", 37.566535, 126.977969),
+    ("新加坡", "新加坡 滨海湾 圣淘沙", "新加坡", 1.352083, 103.819836),
+    ("曼谷", "泰国 曼谷", "泰国曼谷", 13.756331, 100.501765),
+    ("巴黎", "法国 巴黎 埃菲尔铁塔 卢浮宫", "法国巴黎", 48.856614, 2.352222),
+    ("伦敦", "英国 伦敦", "英国伦敦", 51.507351, -0.127758),
+    ("纽约", "美国 纽约 曼哈顿", "美国纽约", 40.712775, -74.005973),
+    ("悉尼", "澳大利亚 悉尼 悉尼歌剧院", "澳大利亚悉尼", -33.868820, 151.209296),
+]
+
+
+def _builtin_poi_search(keyword: str, limit: int = 8) -> List[dict]:
+    q = re.sub(r"\s+", "", keyword.strip().lower())
+    if not q:
+        return []
+    scored: List[tuple[int, dict]] = []
+    for name, aliases, address, lat, lng in _BUILTIN_PLACES:
+        n_low = name.lower()
+        a_low = aliases.lower()
+        addr_low = address.lower()
+        score = 0
+        if q == n_low or q == n_low.rstrip("市"):
+            score = 100
+        elif n_low.startswith(q):
+            score = 85
+        elif q in n_low:
+            score = 75
+        elif any(tok == q for tok in a_low.split()):
+            score = 70
+        elif q in a_low:
+            score = 55
+        elif q in addr_low:
+            score = 40
+        if score > 0:
+            scored.append((
+                score,
+                {
+                    "name": name,
+                    "location": f"{lng:.6f},{lat:.6f}",
+                    "address": address,
+                },
+            ))
+    scored.sort(key=lambda item: (-item[0], len(item[1]["name"])))
+    return [item[1] for item in scored[:limit]]
+
+
+def _nearest_builtin_place(lat: float, lng: float) -> Optional[str]:
+    best_name: Optional[str] = None
+    best_dist = float("inf")
+    for name, _, _, plat, plng in _BUILTIN_PLACES:
+        dlat = (lat - plat) * 111.0
+        dlng = (lng - plng) * 111.0 * max(0.2, math.cos(math.radians(lat)))
+        dist = math.hypot(dlat, dlng)
+        if dist < best_dist:
+            best_dist = dist
+            best_name = name
+    if best_name is None or best_dist > 120.0:
+        return None
+    if best_dist <= 18.0:
+        return best_name
+    return f"{best_name}附近"
+
+
+def _format_nominatim_name(payload: dict) -> str:
+    addr = payload.get("address") if isinstance(payload.get("address"), dict) else {}
+    poi = str(payload.get("name") or "").strip()
+    city = str(
+        addr.get("city")
+        or addr.get("town")
+        or addr.get("municipality")
+        or addr.get("state_district")
+        or addr.get("state")
+        or ""
+    ).strip()
+    district = str(
+        addr.get("city_district")
+        or addr.get("district")
+        or addr.get("county")
+        or addr.get("suburb")
+        or ""
+    ).strip()
+    road = str(addr.get("road") or addr.get("neighbourhood") or "").strip()
+    parts: List[str] = []
+    for part in (city, district, poi or road):
+        if part and part not in parts and (not parts or part not in parts[0]):
+            parts.append(part)
+    if parts:
+        return " · ".join(parts[:3])
+    display = str(payload.get("display_name") or "").strip()
+    if display:
+        return display.split(",")[0].strip()
+    return ""
+
+
+async def _search_places(keyword: str, limit: int = 8) -> List[dict]:
+    cleaned_q = keyword.strip()
+    if not cleaned_q:
+        return []
+    results: List[dict] = []
+    seen_names: set[str] = set()
+
+    def _add_item(name: str, location: str, address: str) -> None:
+        key = name.strip()
+        if not key or not location or key in seen_names:
+            return
+        seen_names.add(key)
+        results.append({"name": key, "location": location, "address": address})
+
+    if AMAP_WEB_KEY:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.get(
+                    f"{AMAP_BASE_URL}/place/text",
+                    params={
+                        "keywords": cleaned_q,
+                        "key": AMAP_WEB_KEY,
+                        "offset": limit,
+                        "page": 1,
+                        "extensions": "base",
+                    },
+                )
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "1":
+                    for p in data.get("pois", []):
+                        if isinstance(p, dict):
+                            _add_item(
+                                str(p.get("name") or ""),
+                                str(p.get("location") or ""),
+                                str(p.get("address") or ""),
+                            )
+        except Exception as exc:
+            logger.debug("Amap place search fallback: %s", exc)
+
+    if len(results) < limit:
+        for item in _builtin_poi_search(cleaned_q, limit=limit):
+            _add_item(item["name"], item["location"], item["address"])
+
+    if len(results) < limit:
+        try:
+            async with httpx.AsyncClient(
+                timeout=4.5,
+                headers={"User-Agent": "MemoirsCore/1.0 (https://github.com/memoirscore)"},
+            ) as client:
+                resp = await client.get(
+                    "https://nominatim.openstreetmap.org/search",
+                    params={
+                        "q": cleaned_q,
+                        "format": "jsonv2",
+                        "accept-language": "zh-CN,zh,en",
+                        "limit": limit,
+                        "addressdetails": 1,
+                    },
+                )
+            if resp.status_code == 200:
+                rows = resp.json()
+                if isinstance(rows, list):
+                    for row in rows:
+                        if not isinstance(row, dict):
+                            continue
+                        try:
+                            wlat = float(row["lat"])
+                            wlng = float(row["lon"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        glat, glng = _wgs84_to_gcj02(wlat, wlng)
+                        raw_name = str(row.get("name") or "").strip()
+                        display_name = str(row.get("display_name") or "").strip()
+                        if not raw_name and display_name:
+                            raw_name = display_name.split(",")[0].strip()
+                        addr_parts = [p.strip() for p in display_name.split(",") if p.strip()]
+                        address = " · ".join(addr_parts[1:4]) if len(addr_parts) > 1 else display_name
+                        _add_item(raw_name, f"{glng:.6f},{glat:.6f}", address)
+        except Exception as exc:
+            logger.debug("Nominatim search fallback failed: %s", exc)
+
+    return results[:limit]
+
+
 # NOTE:
 # 404 root cause found: routes existed, but some runtimes/proxies prepend `/api`
 # while others do not. To avoid prefix mismatch (`/api/maps/*` vs `/maps/*`),
@@ -1253,112 +1571,112 @@ async def stream_logs(request: Request):
 @app.get("/api/maps/regeo")
 @app.get("/maps/regeo")
 async def maps_regeo(lat: float, lng: float):
-    """Amap reverse geocode proxy: coordinate -> place name."""
-    if not AMAP_WEB_KEY:
-        # Graceful fallback for local/dev environments without Amap key.
-        return {"name": "未知地点"}
+    """Reverse geocode proxy: GCJ-02 coordinate -> readable place name."""
+    if AMAP_WEB_KEY:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.get(
+                    f"{AMAP_BASE_URL}/geocode/regeo",
+                    params={
+                        "location": f"{lng},{lat}",
+                        "key": AMAP_WEB_KEY,
+                        "extensions": "all",
+                    },
+                )
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("status") == "1":
+                    regeo = data.get("regeocode") or {}
+                    pois = regeo.get("pois") or []
+                    if isinstance(pois, list) and pois:
+                        first = pois[0] if isinstance(pois[0], dict) else {}
+                        name = (first.get("name") or "").strip()
+                        if name:
+                            return {"name": name}
+                    formatted = (regeo.get("formatted_address") or "").strip()
+                    if formatted:
+                        return {"name": formatted}
+        except Exception as exc:
+            logger.debug("Amap regeo fallback: %s", exc)
+
+    wlat, wlng = _gcj02_to_wgs84(lat, lng)
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                f"{AMAP_BASE_URL}/geocode/regeo",
+        async with httpx.AsyncClient(
+            timeout=4.5,
+            headers={"User-Agent": "MemoirsCore/1.0 (https://github.com/memoirscore)"},
+        ) as client:
+            resp = await client.get(
+                "https://nominatim.openstreetmap.org/reverse",
                 params={
-                    "location": f"{lng},{lat}",
-                    "key": AMAP_WEB_KEY,
-                    "extensions": "all",
+                    "lat": f"{wlat:.6f}",
+                    "lon": f"{wlng:.6f}",
+                    "format": "jsonv2",
+                    "accept-language": "zh-CN,zh,en",
+                    "zoom": 16,
+                    "addressdetails": 1,
                 },
             )
-        response.raise_for_status()
-        data = response.json()
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Amap request failed: {e}")
+        if resp.status_code == 200:
+            name = _format_nominatim_name(resp.json() or {})
+            if name:
+                return {"name": name}
+    except Exception as exc:
+        logger.debug("Nominatim regeo fallback failed: %s", exc)
 
-    if data.get("status") != "1":
-        return {"name": "未知地点"}
-
-    regeo = data.get("regeocode") or {}
-    pois = regeo.get("pois") or []
-    if isinstance(pois, list) and pois:
-        first = pois[0] if isinstance(pois[0], dict) else {}
-        name = (first.get("name") or "").strip()
-        if name:
-            return {"name": name}
-
-    formatted = (regeo.get("formatted_address") or "").strip()
-    return {"name": formatted or "未知地点"}
+    builtin = _nearest_builtin_place(lat, lng)
+    return {"name": builtin or "未知地点"}
 
 
 @app.get("/api/maps/pois")
 @app.get("/maps/pois")
 async def maps_pois(keyword: str = Query(..., min_length=1)):
-    """Amap POI keyword search proxy."""
-    if not AMAP_WEB_KEY:
-        # Graceful fallback for local/dev environments without Amap key.
-        return {"items": []}
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                f"{AMAP_BASE_URL}/place/text",
-                params={
-                    "keywords": keyword.strip(),
-                    "key": AMAP_WEB_KEY,
-                    "offset": 10,
-                    "page": 1,
-                    "extensions": "base",
-                },
-            )
-        response.raise_for_status()
-        data = response.json()
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Amap request failed: {e}")
-
-    if data.get("status") != "1":
-        return {"pois": []}
-
-    cleaned: List[dict] = []
-    for p in data.get("pois", []):
-        if not isinstance(p, dict):
-            continue
-        cleaned.append(
-            {
-                "name": p.get("name", "") or "",
-                "location": p.get("location", "") or "",
-                "address": p.get("address", "") or "",
-            }
-        )
-    return {"pois": cleaned}
+    """POI keyword search proxy with built-in Chinese cities and Nominatim fallback."""
+    pois = await _search_places(keyword, limit=10)
+    return {"pois": pois}
 
 
 @app.get("/api/maps/inputtips")
 @app.get("/maps/inputtips")
 async def get_input_tips(keywords: str = Query(..., min_length=1)):
-    """高德输入提示（InputTips）代理：用于前端地址框实时下拉联想。"""
-    if not AMAP_WEB_KEY:
-        raise HTTPException(status_code=500, detail="Server missing AMAP_WEB_KEY")
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.get(
-                f"{AMAP_BASE_URL}/assistant/inputtips",
-                params={
-                    "keywords": keywords.strip(),
-                    "key": AMAP_WEB_KEY,
-                    "datatype": "all",
-                },
-            )
-            data = response.json()
-            if data.get("status") == "1":
-                tips = [
-                    {
-                        "name": t.get("name", ""),
-                        "location": t.get("location", ""),
-                        "district": t.get("district", ""),
-                    }
-                    for t in data.get("tips", [])
-                    if isinstance(t, dict) and len(t.get("location", "") or "") > 0
-                ]
-                return {"tips": tips}
-            return {"tips": []}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    """地址输入提示：优先高德 InputTips，缺少 Key 时自动降级到本地城市与 Nominatim 检索。"""
+    if AMAP_WEB_KEY:
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                response = await client.get(
+                    f"{AMAP_BASE_URL}/assistant/inputtips",
+                    params={
+                        "keywords": keywords.strip(),
+                        "key": AMAP_WEB_KEY,
+                        "datatype": "all",
+                    },
+                )
+                data = response.json()
+                if data.get("status") == "1":
+                    tips = [
+                        {
+                            "name": t.get("name", ""),
+                            "location": t.get("location", ""),
+                            "district": t.get("district", ""),
+                        }
+                        for t in data.get("tips", [])
+                        if isinstance(t, dict) and len(t.get("location", "") or "") > 0
+                    ]
+                    if tips:
+                        return {"tips": tips}
+        except Exception as exc:
+            logger.debug("Amap inputtips fallback: %s", exc)
+
+    pois = await _search_places(keywords, limit=8)
+    return {
+        "tips": [
+            {
+                "name": p.get("name", ""),
+                "location": p.get("location", ""),
+                "district": p.get("address", ""),
+            }
+            for p in pois
+        ]
+    }
 
 
 @app.post("/api/list-subfolders")
@@ -3065,6 +3383,15 @@ async def list_photos_advanced(
 
             location_raw = extract_location_name(d)
             location = (location_raw or "").strip() or None
+            lat, lng = extract_location_geo(d)
+            if (lat is None or lng is None or not location):
+                geo_entry = _get_photo_geo_entry(pid)
+                if geo_entry:
+                    if not location and geo_entry.get("location"):
+                        location = str(geo_entry["location"]).strip() or None
+                    if lat is None or lng is None:
+                        lat = geo_entry.get("latitude")
+                        lng = geo_entry.get("longitude")
 
             raw_people = extract_people(d) or []
             person_names: List[str] = []
@@ -3083,6 +3410,8 @@ async def list_photos_advanced(
             if target_person:
                 if not any(p.lower() == target_person for p in person_names):
                     continue
+            elif sort == "people" and not person_names:
+                continue
 
             enriched.append(
                 PhotoAdvancedRead(
@@ -3090,6 +3419,8 @@ async def list_photos_advanced(
                     url=f"/api/photos/{pid}/file",
                     person_names=person_names,
                     location=location,
+                    latitude=lat,
+                    longitude=lng,
                     taken_at=taken_at_final,
                 )
             )
@@ -3114,6 +3445,8 @@ async def list_photos_advanced(
             status_code=503,
             detail="MongoDB is required (MONGODB_ONLY_READS is enabled).",
         )
+    if sort == "people" or target_person:
+        return []
     with get_session() as session:
         statement = (
             select(Photo)
@@ -3124,15 +3457,19 @@ async def list_photos_advanced(
         photo_rows: List[Photo] = session.exec(statement).all()
 
     enriched: List[PhotoAdvancedRead] = []
+    geo_map = _read_photo_geo_map()
     for row in photo_rows:
         if row.id is None:
             continue
+        geo_entry = geo_map.get(str(row.id), {})
         enriched.append(
             PhotoAdvancedRead(
                 id=row.id,
                 url=f"/api/photos/{row.id}/file",
                 person_names=[],
-                location=None,
+                location=(str(geo_entry.get("location") or "").strip() or None),
+                latitude=geo_entry.get("latitude"),
+                longitude=geo_entry.get("longitude"),
                 taken_at=row.created_at,
             )
         )
@@ -3367,9 +3704,66 @@ async def update_photo(photo_id: int, payload: PhotoUpdate):
     )
 
 
+def _photo_geo_file() -> Path:
+    return APP_DATA_DIR / "photo_geo.json"
+
+
+def _read_photo_geo_map() -> Dict[str, Dict[str, Any]]:
+    try:
+        data = json.loads(_photo_geo_file().read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _get_photo_geo_entry(photo_id: int) -> Optional[Dict[str, Any]]:
+    return _read_photo_geo_map().get(str(int(photo_id)))
+
+
+def _write_photo_geo_entry(
+    photo_id: int,
+    location: Optional[str],
+    latitude: Optional[float],
+    longitude: Optional[float],
+) -> None:
+    data = _read_photo_geo_map()
+    key = str(int(photo_id))
+    prev = data.get(key, {})
+    entry: Dict[str, Any] = {
+        "location": location if location is not None else prev.get("location"),
+        "latitude": latitude if latitude is not None else prev.get("latitude"),
+        "longitude": longitude if longitude is not None else prev.get("longitude"),
+    }
+    data[key] = entry
+    tmp = _photo_geo_file().with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(_photo_geo_file())
+
+
+async def _resolve_coords_from_amap(location_name: str) -> tuple[Optional[float], Optional[float]]:
+    if not location_name.strip():
+        return (None, None)
+    try:
+        pois = await _search_places(location_name.strip(), limit=1)
+        if pois and isinstance(pois[0], dict):
+            loc_str = str(pois[0].get("location") or "")
+            parts = loc_str.split(",")
+            if len(parts) == 2:
+                lng = float(parts[0])
+                lat = float(parts[1])
+                return (lat, lng)
+    except Exception:
+        pass
+    return (None, None)
+
+
 class PhotoEnhancedRead(BaseModel):
     person_names: List[str] = []
     location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     taken_at: Optional[datetime] = None
     description: Optional[str] = None
 
@@ -3378,20 +3772,37 @@ class PhotoEnhancedUpdate(BaseModel):
     person_names: Optional[List[str]] = None
     taken_at: Optional[datetime] = None
     location: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     description: Optional[str] = None
+
+
+class BatchPhotoLocationRequest(BaseModel):
+    photo_ids: List[int]
+    location: str = ""
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 
 @app.get("/api/photos/{photo_id}/enhanced", response_model=PhotoEnhancedRead)
 async def get_photo_enhanced(photo_id: int):
+    geo_entry = _get_photo_geo_entry(photo_id) or {}
     if mongodb_available():
         mongo_docs = await asyncio.to_thread(get_enhanced_docs, [photo_id])
         mongo_doc = mongo_docs.get(str(photo_id))
         if mongo_doc:
+            lat, lng = extract_location_geo(mongo_doc)
+            loc_name = extract_location_name(mongo_doc) or geo_entry.get("location")
+            if lat is None or lng is None:
+                lat = geo_entry.get("latitude")
+                lng = geo_entry.get("longitude")
             return PhotoEnhancedRead(
                 person_names=extract_people(mongo_doc) or [],
-                location=extract_location_name(mongo_doc),
+                location=loc_name,
+                latitude=lat,
+                longitude=lng,
                 taken_at=extract_taken_at(mongo_doc),
-                description=merge_description(None, mongo_doc),
+                description=_clean_ai_plain_text(merge_description(None, mongo_doc) or "") or None,
             )
 
         if MONGODB_ONLY_READS:
@@ -3411,12 +3822,18 @@ async def get_photo_enhanced(photo_id: int):
         mongo_docs = await asyncio.to_thread(get_enhanced_docs, [photo.id])
 
     mongo_doc = mongo_docs.get(str(photo.id)) if photo.id is not None else None
+    lat, lng = extract_location_geo(mongo_doc)
+    if lat is None or lng is None:
+        lat = geo_entry.get("latitude")
+        lng = geo_entry.get("longitude")
 
     return PhotoEnhancedRead(
         person_names=extract_people(mongo_doc) or [],
-        location=extract_location_name(mongo_doc),
+        location=extract_location_name(mongo_doc) or geo_entry.get("location"),
+        latitude=lat,
+        longitude=lng,
         taken_at=extract_taken_at(mongo_doc) or photo.created_at,
-        description=merge_description(photo.description, mongo_doc),
+        description=_clean_ai_plain_text(merge_description(photo.description, mongo_doc) or "") or None,
     )
 
 
@@ -3429,12 +3846,30 @@ async def patch_photo_enhanced(photo_id: int, payload: PhotoEnhancedUpdate):
         payload_map = payload.dict(exclude_unset=True)  # type: ignore[call-arg]
 
     patch: Dict[str, Any] = {}
-    for k in ["person_names", "taken_at", "location", "description"]:
+    for k in ["person_names", "taken_at", "location", "latitude", "longitude", "description"]:
         if k in payload_map:
             patch[k] = payload_map.get(k)
 
     if not patch:
         return await get_photo_enhanced(photo_id)
+
+    # If user supplied location name without coordinates, try Amap POI lookup
+    if "location" in patch and (patch.get("latitude") is None or patch.get("longitude") is None):
+        loc_str = str(patch.get("location") or "").strip()
+        if loc_str:
+            resolved_lat, resolved_lng = await _resolve_coords_from_amap(loc_str)
+            if resolved_lat is not None and resolved_lng is not None:
+                patch["latitude"] = resolved_lat
+                patch["longitude"] = resolved_lng
+
+    if "location" in patch or ("latitude" in patch and "longitude" in patch):
+        await asyncio.to_thread(
+            _write_photo_geo_entry,
+            int(photo_id),
+            patch.get("location"),
+            patch.get("latitude"),
+            patch.get("longitude"),
+        )
 
     # Mongo-first patch path.
     if mongodb_available():
@@ -3459,17 +3894,7 @@ async def patch_photo_enhanced(photo_id: int, payload: PhotoEnhancedUpdate):
                 patch=patch,
             )
 
-            mongo_docs: Dict[str, Dict[str, Any]] = await asyncio.to_thread(
-                get_enhanced_docs, [photo_id]
-            )
-            mongo_doc = mongo_docs.get(str(photo_id))
-
-            return PhotoEnhancedRead(
-                person_names=extract_people(mongo_doc) or [],
-                location=extract_location_name(mongo_doc),
-                taken_at=extract_taken_at(mongo_doc),
-                description=merge_description(None, mongo_doc),
-            )
+            return await get_photo_enhanced(photo_id)
 
         if MONGODB_ONLY_READS:
             raise HTTPException(
@@ -3500,17 +3925,33 @@ async def patch_photo_enhanced(photo_id: int, payload: PhotoEnhancedUpdate):
         patch=patch,
     )
 
-    mongo_docs: Dict[str, Dict[str, Any]] = await asyncio.to_thread(
-        get_enhanced_docs, [photo_id]
-    )
-    mongo_doc = mongo_docs.get(str(photo_id))
+    return await get_photo_enhanced(photo_id)
 
-    return PhotoEnhancedRead(
-        person_names=extract_people(mongo_doc) or [],
-        location=extract_location_name(mongo_doc),
-        taken_at=extract_taken_at(mongo_doc),
-        description=merge_description(photo_base.get("description"), mongo_doc),
-    )
+
+@app.post("/api/photos/location")
+async def batch_set_photo_location(request: BatchPhotoLocationRequest):
+    """Batch assign location name and coordinates to gallery photos."""
+    ids = list(dict.fromkeys(int(pid) for pid in (request.photo_ids or []) if int(pid) > 0))
+    if not ids:
+        raise HTTPException(status_code=400, detail="请至少选择一张照片")
+    loc_name = (request.location or "").strip()
+    lat = request.latitude
+    lng = request.longitude
+    if loc_name and (lat is None or lng is None):
+        r_lat, r_lng = await _resolve_coords_from_amap(loc_name)
+        if r_lat is not None and r_lng is not None:
+            lat, lng = r_lat, r_lng
+    updated = 0
+    for pid in ids:
+        try:
+            await patch_photo_enhanced(
+                pid,
+                PhotoEnhancedUpdate(location=loc_name, latitude=lat, longitude=lng),
+            )
+            updated += 1
+        except HTTPException:
+            continue
+    return {"updated": updated, "location": loc_name, "latitude": lat, "longitude": lng}
 
 
 @app.delete("/api/photos/{photo_id}")
@@ -3642,7 +4083,10 @@ if DEEPSEEK_CHAT_MODEL in {"deepseek-chat", "deepseek-reasoner"}:
 # 阿里开源的最新视觉大模型，识别极其精准
 DEEPSEEK_VISION_MODEL = os.getenv("DEEPSEEK_VISION_MODEL", "deepseek-flash")
 
-VISION_SYSTEM_PROMPT = "你是一个敏锐的观察者。请详细描述这张照片中的内容、人物状态、环境氛围、天气和光线。仅输出描述文本。"
+VISION_SYSTEM_PROMPT = (
+    "你是一个敏锐的观察者。请用一到两句连贯的纯中文句子描述照片中的场景、人物状态、环境氛围与光线。"
+    "严禁使用任何 Markdown 符号（如 **、*、#、`、- 等），也不要输出“光线与天气”之类的分节标题，直接输出纯文本内容。"
+)
 
 STORY_SYSTEM_PROMPT = """你是一个顶级的内容创作者和散文作家。
 你的任务是根据【用户指令】创作或润色文章。
@@ -3651,7 +4095,78 @@ STORY_SYSTEM_PROMPT = """你是一个顶级的内容创作者和散文作家。
 1. 你必须将【照片细节】作为你创作的核心事实依据。请将照片中提到的环境、光线、物品、人物动作等视觉元素，巧妙且具象地融入到你的字里行间，让读者产生强烈的画面感。
 2. 如果用户提供了【当前已有草稿】，请保留原作者的核心情感和意图，但必须把【照片细节】作为新的补充信息交织进去。
 3. 不要像机器一样罗列元素，要用充满情绪价值的文学语言包装它们（例如日记、游记或散文风格）。
-4. 直接输出最终正文，绝对不要包含“这是一篇为您撰写的文章”等废话前后缀。"""
+4. 严禁输出任何 Markdown 格式符号（如 **、*、#、`、- 等），也不要写分节小标题或“这是一篇为您撰写的文章”等废话前后缀，只输出自然流畅的纯文本段落。"""
+
+_NO_MARKDOWN_RULE = "严禁使用任何 Markdown 格式符号（严禁出现 **、*、#、`、- 列表符号），不要输出“**光线与天气**”之类的加粗小标题，只输出自然流畅的纯文本。"
+
+_PERSONALITY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "gentle": {
+        "label": "温柔治愈",
+        "chat": "你的性格温柔细腻、富有共情力，像贴心温暖的老友，语气温柔柔和但真诚克制。",
+        "story": "文风偏向温柔治愈的日常散文，善用细腻柔和的光影与情绪描写。",
+        "caption": "语气温柔治愈，捕捉细微情绪与温暖光影。",
+        "video_effect": "warm",
+        "video_duration": 3.5,
+        "video_style": "色调温暖柔和（prefer warm），镜头节奏舒缓（约3.5秒），片头和字幕诗意温柔。",
+    },
+    "humorous": {
+        "label": "幽默风趣",
+        "chat": "你的性格幽默风趣、机智接地气，回答轻松活泼，偶尔带点恰到好处的小俏皮或生活梗。",
+        "story": "文风生动活泼、接地气带点机智幽默，充满生活烟火气。",
+        "caption": "语气轻松俏皮、有趣且有生活感。",
+        "video_effect": "bright",
+        "video_duration": 2.2,
+        "video_style": "画面明快通透（prefer bright），镜头节奏轻快利落（约2.2秒），字幕俏皮有趣。",
+    },
+    "literary": {
+        "label": "文艺电影",
+        "chat": "你的性格文艺克制、讲究留白与审美，语言有散文质感与电影感。",
+        "story": "文风像电影独白或文艺游记，重意境、留白与胶片质感。",
+        "caption": "语气克制诗意，富有电影台词感与留白。",
+        "video_effect": "retro",
+        "video_duration": 4.0,
+        "video_style": "优先胶片复古或黑白质感（prefer retro/black_white），从容留白节奏（约4.0秒），电影感短句字幕。",
+    },
+    "concise": {
+        "label": "干练极简",
+        "chat": "你的性格干练高效、直奔重点，条理清晰不拖泥带水。",
+        "story": "文风简洁凝练、纪实克制，去掉多余修饰，保留关键画面。",
+        "caption": "语气简练纪实，用最少的话点出画面重点。",
+        "video_effect": "original",
+        "video_duration": 2.0,
+        "video_style": "保留原片通透真实质感（prefer original），剪辑节奏紧凑利落（约2.0秒），极简短标题。",
+    },
+}
+
+
+def _get_personality_profile(personality: Optional[str]) -> Dict[str, Any]:
+    key = (personality or "gentle").strip().lower()
+    return _PERSONALITY_PROFILES.get(key, _PERSONALITY_PROFILES["gentle"])
+
+
+def _clean_ai_plain_text(text: str) -> str:
+    """Strip Markdown bold/italic/headings and boilerplate '**光线与天气**' section labels."""
+    if not text:
+        return ""
+    lines: List[str] = []
+    for raw_line in str(text).replace("\r\n", "\n").split("\n"):
+        line = raw_line.strip()
+        # Drop pure markdown bold header lines like "**光线与天气**" or "### 环境氛围"
+        if re.fullmatch(r"(?:\*\*|__|\*|#{1,6}\s*)[一-龥A-Za-z0-9\s/·：:]{1,20}(?:\*\*|__|\*)?", line):
+            if re.match(r"^(?:\*\*|__|#{1,6})", line):
+                continue
+        # Remove leading markdown heading / bullet markers
+        line = re.sub(r"^\s*#{1,6}\s+", "", line)
+        line = re.sub(r"^\s*[\*\-•]\s+", "", line)
+        # Remove inline **bold**, __bold__, *italic*, `code`
+        line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+        line = re.sub(r"__(.+?)__", r"\1", line)
+        line = re.sub(r"\*(.+?)\*", r"\1", line)
+        line = line.replace("**", "").replace("*", "").replace("`", "")
+        if line:
+            lines.append(line)
+    cleaned = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", cleaned)
 
 
 def _call_deepseek_vision(
@@ -3842,7 +4357,7 @@ def _normalize_vision_image(image_bytes: bytes, mime_type: str) -> str:
 
 async def _ensure_photo_description(photo_id: int, doc: Dict[str, Any], api_key: str) -> str:
     """Return a cached photo description or generate and persist one with DeepSeek Vision."""
-    description = str(doc.get("img_description") or doc.get("description") or "").strip()
+    description = _clean_ai_plain_text(str(doc.get("img_description") or doc.get("description") or "").strip())
     if description:
         return description
     relative_path = str(doc.get("relative_path") or "").strip()
@@ -3861,8 +4376,9 @@ async def _ensure_photo_description(photo_id: int, doc: Dict[str, Any], api_key:
         _call_deepseek_vision,
         image_url,
         api_key,
-        "请准确描述照片中可见的场景、物品、人物动作和氛围，细节不清时不要猜测。只输出一至两句客观中文描述。",
+        "请准确描述照片中可见的场景、物品、人物动作和氛围，细节不清时不要猜测。只输出一至两句客观纯中文描述，禁止使用星号或小标题。",
     )
+    description = _clean_ai_plain_text(description)
     await asyncio.to_thread(
         patch_enhanced,
         img_id=photo_id,
@@ -3898,6 +4414,60 @@ async def _ensure_photo_description(photo_id: int, doc: Dict[str, Any], api_key:
     return description
 
 
+def _resolve_photo_doc(photo_id: int) -> Optional[Dict[str, Any]]:
+    """Fetch a photo record from MongoDB first, falling back to SQLite."""
+    if mongodb_available():
+        doc = get_image_from_mongo(photo_id)
+        if doc and doc.get("relative_path"):
+            return doc
+    if not MONGODB_ONLY_READS:
+        with get_session() as session:
+            photo = session.get(Photo, photo_id)
+            if photo and photo.relative_path:
+                return {
+                    "img_id": str(photo.id),
+                    "filename": photo.filename,
+                    "relative_path": photo.relative_path,
+                    "mime_type": photo.mime_type,
+                    "filesize": photo.filesize,
+                    "description": photo.description,
+                    "img_description": photo.description,
+                    "created_at": photo.created_at,
+                    "updated_at": photo.updated_at,
+                }
+    return None
+
+
+def _extract_requested_count(text: str, default: int = 8) -> int:
+    """Parse requested item count such as '3张' or '五张' from user query."""
+    t = (text or "").strip()
+    if not t:
+        return default
+    cn_nums = {
+        "一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5,
+        "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    }
+    m = re.search(r"(\d{1,2})\s*(?:张|个|幅|枚|段|条)", t)
+    if m:
+        return max(1, min(int(m.group(1)), 20))
+    m_cn = re.search(r"([一两二三四五六七八九十])\s*(?:张|个|幅|枚|段|条)", t)
+    if m_cn:
+        return cn_nums.get(m_cn.group(1), default)
+    return default
+
+
+def _looks_like_auto_video(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    return bool(
+        re.search(
+            r"剪辑|剪成|生片|成片|混剪|自动剪|一键剪|剪视频|做个视频|生成视频|拍成视频|vlog|mv",
+            t,
+        )
+    )
+
+
 def _looks_like_photo_search(text: str) -> bool:
     t = (text or "").strip().lower()
     if not t:
@@ -3910,10 +4480,19 @@ def _looks_like_photo_search(text: str) -> bool:
         "帮我找",
         "给我找",
         "找出",
+        "抽取",
+        "抽",
+        "选出",
+        "挑选",
+        "挑",
+        "筛选",
+        "调出",
+        "提取",
+        "来几张",
         "照片",
         "图片",
         "相片",
-        "图",
+        "图库",
         "image",
         "photo",
         "pics",
@@ -3973,6 +4552,79 @@ def _extract_json_id_list(raw: str) -> List[int]:
     return []
 
 
+async def _list_gallery_search_items(max_scan: int = 20000) -> List[Dict[str, Any]]:
+    """List searchable gallery items from MongoDB first, falling back to SQLite."""
+    all_items: List[Dict[str, Any]] = []
+    if mongodb_available():
+        offset = 0
+        page_size = 2000
+        while offset < max_scan:
+            page = await asyncio.to_thread(
+                list_image_search_items_from_mongo,
+                offset=offset,
+                limit=page_size,
+            )
+            if not page:
+                break
+            all_items.extend(page)
+            offset += len(page)
+            if len(page) < page_size:
+                break
+        if all_items or MONGODB_ONLY_READS:
+            return all_items
+
+    if not MONGODB_ONLY_READS:
+        with get_session() as session:
+            rows = session.exec(
+                select(Photo).order_by(Photo.created_at.desc()).limit(min(max_scan, 2000))
+            ).all()
+            for p in rows:
+                if p.id is None:
+                    continue
+                all_items.append(
+                    {
+                        "img_id": str(p.id),
+                        "img_description": p.description,
+                        "img_people": [],
+                        "img_location": None,
+                        "img_time": {"taken_at": p.created_at},
+                        "filename": p.filename,
+                        "relative_path": p.relative_path,
+                        "created_at": p.created_at,
+                    }
+                )
+    return all_items
+
+
+def _build_smart_search_photo(d: Dict[str, Any], pid: int) -> SmartSearchPhoto:
+    desc = d.get("img_description") if isinstance(d, dict) else None
+    people = d.get("img_people") if isinstance(d, dict) else None
+    loc = d.get("img_location") if isinstance(d, dict) else None
+    t = d.get("img_time") if isinstance(d, dict) else None
+    taken_at = None
+    if isinstance(t, dict):
+        v = t.get("taken_at")
+        if isinstance(v, datetime):
+            taken_at = v
+    if taken_at is None and isinstance(d.get("created_at"), datetime):
+        taken_at = d.get("created_at")
+    loc_name = None
+    if isinstance(loc, dict):
+        loc_name = str(loc.get("name") or "") if loc.get("name") is not None else None
+    person_names: List[str] = []
+    if isinstance(people, list):
+        person_names = [str(x) for x in people if x is not None]
+
+    return SmartSearchPhoto(
+        id=int(pid),
+        url=f"/api/photos/{int(pid)}/file",
+        description=(str(desc).strip() if desc is not None else None),
+        person_names=person_names,
+        location=loc_name,
+        taken_at=taken_at,
+    )
+
+
 async def _ai_smart_search_photos(
     *,
     user_query: str,
@@ -3980,32 +4632,36 @@ async def _ai_smart_search_photos(
     top_k: int = 8,
     max_scan: int = 20000,
 ) -> List[SmartSearchPhoto]:
-    if not mongodb_available():
-        raise HTTPException(status_code=503, detail="MongoDB is not available.")
-
-    all_items: List[Dict[str, Any]] = []
-    offset = 0
-    page_size = 2000
-    while offset < max_scan:
-        page = await asyncio.to_thread(
-            list_image_search_items_from_mongo,
-            offset=offset,
-            limit=page_size,
-        )
-        if not page:
-            break
-        all_items.extend(page)
-        offset += len(page)
-        if len(page) < page_size:
-            break
-
+    all_items = await _list_gallery_search_items(max_scan=max_scan)
     if not all_items:
         return []
 
     q = (user_query or "").strip()
-    q_terms = [t for t in q.replace("，", " ").replace(",", " ").split() if t.strip()]
-    if not q_terms and q:
-        q_terms = [q]
+    top_k = max(1, min(int(top_k or 8), 20))
+
+    # Direct shortcut for random / latest extraction requests
+    if re.search(r"随机|随便|任意", q) and not re.search(r"海|山|猫|狗|夜景|人|吃|花|雪|雨|夕阳|日落", q):
+        import random
+        pool = list(all_items[:500])
+        random.shuffle(pool)
+        out: List[SmartSearchPhoto] = []
+        for d in pool[:top_k]:
+            try:
+                pid = int(d.get("img_id"))
+            except Exception:
+                continue
+            out.append(_build_smart_search_photo(d, pid))
+        return out
+
+    if re.fullmatch(r".*(?:最新|最近|刚传|新上传).{0,6}(?:照片|图片|相片|图).*", q) and len(q) <= 18:
+        out = []
+        for d in all_items[:top_k]:
+            try:
+                pid = int(d.get("img_id"))
+            except Exception:
+                continue
+            out.append(_build_smart_search_photo(d, pid))
+        return out
 
     def _item_text(d: Dict[str, Any]) -> str:
         desc = (d.get("img_description") or "") if isinstance(d, dict) else ""
@@ -4020,17 +4676,31 @@ async def _ai_smart_search_photos(
         fn = str(d.get("filename") or "")
         return " ".join(x for x in [str(desc), ppl, loc_name, fn] if x)
 
-    filtered: List[Dict[str, Any]] = []
-    if q_terms:
-        for d in all_items:
-            txt = _item_text(d)
-            if not txt:
-                continue
-            if any(term in txt for term in q_terms if term):
-                filtered.append(d)
+    # Only pre-filter when gallery is huge; for <= 300 photos let DeepSeek inspect all candidates.
+    candidates = all_items
+    if len(all_items) > 300:
+        q_terms = [t for t in re.split(r"[\s,，。、；;]+", q) if len(t.strip()) >= 2]
+        filtered: List[Dict[str, Any]] = []
+        if q_terms:
+            for d in all_items:
+                txt = _item_text(d)
+                if txt and any(term in txt for term in q_terms):
+                    filtered.append(d)
+        candidates = filtered if filtered else all_items[:300]
+    candidates = candidates[:1000]
 
-    candidates = filtered if filtered else all_items
-    candidates = candidates[:2000]
+    if not api_key:
+        # Fallback keyword match or latest items when DeepSeek key is absent
+        matched = [d for d in candidates if any(ch in _item_text(d) for ch in q if len(ch.strip()) > 0)]
+        source = matched[:top_k] if matched else candidates[:top_k]
+        out = []
+        for d in source:
+            try:
+                pid = int(d.get("img_id"))
+            except Exception:
+                continue
+            out.append(_build_smart_search_photo(d, pid))
+        return out
 
     chunk_size = 80
     chunks: List[List[Dict[str, Any]]] = [
@@ -4038,10 +4708,11 @@ async def _ai_smart_search_photos(
     ]
 
     system_prompt = (
-        "你是一个照片检索助手。用户会提出找图请求，你会在候选图片的【描述文本/人物/地点/文件名】里挑选最匹配的图片。\n"
+        "你是一个智能图库抽图助手。用户会提出抽取/筛选/查找照片的请求（可能包含场景、人物、地点、时间、氛围、数量等要求），"
+        "你会在候选图片的【描述文本/人物/地点/拍摄时间/文件名】里挑选最符合要求的图片。\n"
         "输出必须是严格 JSON：只输出一个数组，元素为匹配的 img_id（整数）。不要输出任何额外文字。\n"
-        "规则：宁缺毋滥；如果没有匹配就输出空数组 []。\n"
-        f"尽量返回最相关的前 {int(top_k)} 个。"
+        "规则：如果用户指定了数量则尽量满足该数量；如果用户要求偏宽泛（如'适合做vlog的照片'、'好看的风景'），可结合描述与元数据择优挑选；完全不相关才返回 []。\n"
+        f"最多返回 {int(top_k)} 个。"
     )
 
     chosen_ids: List[int] = []
@@ -4055,21 +4726,17 @@ async def _ai_smart_search_photos(
                 pid = int(img_id)
             except Exception:
                 continue
-            desc = d.get("img_description")
-            if desc is None:
-                desc = ""
-            desc = str(desc).replace("\n", " ").strip()
+            desc = str(d.get("img_description") or "").replace("\n", " ").strip()
             people = d.get("img_people")
-            ppl = ""
-            if isinstance(people, list) and people:
-                ppl = ",".join(str(x) for x in people if x is not None)[:120]
+            ppl = ",".join(str(x) for x in people if x is not None)[:120] if isinstance(people, list) and people else ""
             loc = d.get("img_location")
-            loc_name = ""
-            if isinstance(loc, dict):
-                loc_name = str(loc.get("name") or "")
+            loc_name = str(loc.get("name") or "") if isinstance(loc, dict) else ""
+            t_info = d.get("img_time")
+            taken_val = t_info.get("taken_at") if isinstance(t_info, dict) else d.get("created_at")
+            time_str = taken_val.strftime("%Y-%m-%d") if isinstance(taken_val, datetime) else ""
             filename = str(d.get("filename") or "")
             lines.append(
-                f"- img_id={pid}; people={ppl}; location={loc_name}; filename={filename}; desc={desc[:220]}"
+                f"- img_id={pid}; time={time_str}; people={ppl}; location={loc_name}; filename={filename}; desc={desc[:220]}"
             )
 
         if not lines:
@@ -4106,50 +4773,328 @@ async def _ai_smart_search_photos(
         if pid not in index_by_id:
             index_by_id[pid] = d
 
-    out: List[SmartSearchPhoto] = []
+    out = []
     for pid in chosen_ids[:top_k]:
         d = index_by_id.get(pid, {})
-        desc = d.get("img_description") if isinstance(d, dict) else None
-        people = d.get("img_people") if isinstance(d, dict) else None
-        loc = d.get("img_location") if isinstance(d, dict) else None
-        t = d.get("img_time") if isinstance(d, dict) else None
-        taken_at = None
-        if isinstance(t, dict):
-            v = t.get("taken_at")
-            if isinstance(v, datetime):
-                taken_at = v
-        loc_name = None
-        if isinstance(loc, dict):
-            loc_name = str(loc.get("name") or "") if loc.get("name") is not None else None
-        person_names: List[str] = []
-        if isinstance(people, list):
-            person_names = [str(x) for x in people if x is not None]
-
-        out.append(
-            SmartSearchPhoto(
-                id=int(pid),
-                url=f"/api/photos/{int(pid)}/file",
-                description=(str(desc).strip() if desc is not None else None),
-                person_names=person_names,
-                location=loc_name,
-                taken_at=taken_at,
-            )
-        )
+        out.append(_build_smart_search_photo(d, pid))
     return out
+
+
+def _fallback_video_plan(
+    prompt: str,
+    photo_count: int,
+    video_count: int,
+    personality: Optional[str] = "gentle",
+) -> Dict[str, Any]:
+    """Deterministic fallback editing plan when AI is unavailable or unconfigured."""
+    profile = _get_personality_profile(personality)
+    p = (prompt or "").strip()
+    effect = str(profile["video_effect"])
+    if re.search(r"黑白|灰度|黑白胶片", p):
+        effect = "black_white"
+    elif re.search(r"复古|怀旧|胶片|老照片", p):
+        effect = "retro"
+    elif re.search(r"暖|温暖|夕阳|日落|温柔|治愈|日系", p):
+        effect = "warm"
+    elif re.search(r"冷|清凉|蓝|海|雪|夜", p):
+        effect = "cool"
+    elif re.search(r"亮|明快|清新|活力|阳光", p):
+        effect = "bright"
+
+    photo_duration = float(profile["video_duration"])
+    if re.search(r"快|节奏|卡点|动感|短", p):
+        photo_duration = 2.0
+    elif re.search(r"慢|舒缓|温柔|抒情|电影", p):
+        photo_duration = 4.0
+
+    m_sec = re.search(r"每(?:张|段|个镜头)\s*(\d(?:\.\d)?)\s*秒", p)
+    if m_sec:
+        photo_duration = min(max(float(m_sec.group(1)), 1.5), 6.0)
+
+    mute_original = bool(re.search(r"静音|去原声|关原声|无声", p))
+    title = "拾光AI成片"
+    m_title = re.search(r"[《「\"]([^》」\"]{2,16})[》」\"]", p)
+    if m_title:
+        title = m_title.group(1).strip()
+    elif re.search(r"海|沙滩|日落", p):
+        title = "海风与光影"
+    elif re.search(r"旅行|出行|行程|vlog", p, re.I):
+        title = "旅途记忆Vlog"
+    elif effect == "retro":
+        title = "旧时光胶片"
+    elif effect == "warm":
+        title = "温柔日常"
+    elif effect == "bright":
+        title = "明快瞬间"
+
+    opening_title = title if (m_title or re.search(r"标题|字幕|片头", p)) else ""
+    return {
+        "title": title,
+        "effect": effect,
+        "photo_duration": photo_duration,
+        "opening_title": opening_title,
+        "captions": [],
+        "mute_original": mute_original,
+        "summary": f"已按「{profile['label']}」风格整理 {photo_count + video_count} 份素材（色调 {effect}、每段约 {photo_duration:.1f}s）完成一键成片。",
+    }
+
+
+async def _ai_plan_and_render_video(
+    *,
+    prompt: str,
+    photo_ids: List[int],
+    video_ids: List[int],
+    auto_pick_photos: bool = True,
+    max_photos: int = 8,
+    quality: str = "1080p",
+    personality: Optional[str] = "gentle",
+) -> Dict[str, Any]:
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    profile = _get_personality_profile(personality)
+    clean_photo_ids = list(dict.fromkeys(int(pid) for pid in photo_ids if int(pid) > 0))
+    clean_video_ids = list(dict.fromkeys(int(vid) for vid in video_ids if int(vid) > 0))
+
+    picked_photos: List[SmartSearchPhoto] = []
+    if not clean_photo_ids and not clean_video_ids and auto_pick_photos:
+        picked_photos = await _ai_smart_search_photos(
+            user_query=prompt or "精彩生活回忆",
+            api_key=api_key,
+            top_k=max(1, min(max_photos, 12)),
+        )
+        if not picked_photos:
+            # Fallback to latest gallery photos if semantic search found nothing
+            all_items = await _list_gallery_search_items(max_scan=200)
+            for d in all_items[:max(1, min(max_photos, 8))]:
+                try:
+                    pid = int(d.get("img_id"))
+                except Exception:
+                    continue
+                picked_photos.append(_build_smart_search_photo(d, pid))
+        clean_photo_ids = [p.id for p in picked_photos]
+
+    if not clean_photo_ids and not clean_video_ids:
+        all_videos = await memoir_videos_list()
+        if all_videos:
+            clean_video_ids = [int(v["id"]) for v in all_videos[:4] if v.get("id")]
+
+    if not clean_photo_ids and not clean_video_ids:
+        raise HTTPException(status_code=400, detail="图库暂无可用照片或视频素材，请先上传后再试")
+
+    # Collect metadata for AI director planning
+    photo_facts: List[Dict[str, Any]] = []
+    if clean_photo_ids:
+        docs = await asyncio.to_thread(get_enhanced_docs, clean_photo_ids) if mongodb_available() else {}
+        for pid in clean_photo_ids:
+            doc = (docs.get(str(pid), {}) if isinstance(docs, dict) else {}) or (_resolve_photo_doc(pid) or {})
+            desc = str(doc.get("img_description") or doc.get("description") or "").strip()
+            if not desc and api_key and len(clean_photo_ids) <= 8:
+                try:
+                    desc = await _ensure_photo_description(pid, doc, api_key)
+                except Exception:
+                    desc = str(doc.get("filename") or f"照片{pid}")
+            loc = doc.get("img_location")
+            loc_name = str(loc.get("name") or "") if isinstance(loc, dict) else ""
+            photo_facts.append({"photo_id": pid, "desc": desc[:140], "location": loc_name})
+            if not any(p.id == pid for p in picked_photos):
+                picked_photos.append(
+                    SmartSearchPhoto(
+                        id=pid,
+                        url=f"/api/photos/{pid}/file",
+                        description=desc or None,
+                        location=loc_name or None,
+                    )
+                )
+
+    all_library_videos = await memoir_videos_list()
+    video_by_id = {int(v["id"]): v for v in all_library_videos if v.get("id") is not None}
+    video_facts: List[Dict[str, Any]] = []
+    valid_video_ids: List[int] = []
+    for vid in clean_video_ids:
+        v = video_by_id.get(vid)
+        if v:
+            valid_video_ids.append(vid)
+            video_facts.append({"video_id": vid, "filename": v.get("filename", ""), "duration": float(v.get("duration") or 3.0)})
+    clean_video_ids = valid_video_ids
+
+    plan = _fallback_video_plan(prompt, len(clean_photo_ids), len(clean_video_ids), personality=personality)
+    if api_key:
+        try:
+            director_prompt = (
+                "你是专业短视频AI导演，根据用户要求、助手性格偏好与素材清单生成剪辑方案。\n"
+                f"当前助手性格「{profile['label']}」的剪辑审美偏好：{profile['video_style']}\n"
+                "如果用户要求未指定具体滤镜或节奏，优先贴合该性格的审美偏好。\n"
+                "必须输出严格 JSON 对象，字段如下：\n"
+                "{\n"
+                '  "title": "4到12个汉字的中文成片名称（不含扩展名与标点）",\n'
+                '  "effect": "original|warm|cool|retro|bright|black_white 之一",\n'
+                '  "photo_duration": 2.0到5.0之间的浮点数,\n'
+                '  "opening_title": "可选片头短标题，不超过12字，不需要可为空字符串",\n'
+                '  "captions": [{"index": 0, "text": "可选简短字幕<=12字，风格贴合助手性格"}],\n'
+                '  "mute_original": false,\n'
+                '  "summary": "一句简洁纯文本中文说明剪辑思路与风格（禁用星号或Markdown符号）"\n'
+                "}"
+            )
+            user_brief = (
+                f"用户要求：{prompt or '自然流畅的回忆短片'}\n"
+                f"照片素材：{json.dumps(photo_facts, ensure_ascii=False)}\n"
+                f"视频素材：{json.dumps(video_facts, ensure_ascii=False)}"
+            )
+            raw_plan = await asyncio.to_thread(
+                _call_deepseek_chat,
+                [
+                    {"role": "system", "content": director_prompt},
+                    {"role": "user", "content": user_brief},
+                ],
+                api_key,
+                {"type": "json_object"},
+            )
+            parsed = json.loads(raw_plan)
+            if isinstance(parsed, dict):
+                eff = str(parsed.get("effect") or plan["effect"]).strip()
+                if eff in {"original", "warm", "cool", "retro", "bright", "black_white"}:
+                    plan["effect"] = eff
+                dur = parsed.get("photo_duration")
+                if isinstance(dur, (int, float)):
+                    plan["photo_duration"] = min(max(float(dur), 1.8), 5.5)
+                if isinstance(parsed.get("title"), str) and parsed["title"].strip():
+                    plan["title"] = parsed["title"].strip()[:24]
+                if isinstance(parsed.get("opening_title"), str):
+                    plan["opening_title"] = parsed["opening_title"].strip()[:20]
+                if isinstance(parsed.get("captions"), list):
+                    plan["captions"] = parsed["captions"][:6]
+                if isinstance(parsed.get("mute_original"), bool):
+                    plan["mute_original"] = parsed["mute_original"]
+                if isinstance(parsed.get("summary"), str) and parsed["summary"].strip():
+                    plan["summary"] = parsed["summary"].strip()
+        except Exception as exc:
+            logger.warning("AI video director fallback used: %s", exc)
+
+    effect = str(plan["effect"])
+    photo_duration = float(plan["photo_duration"])
+    mute_original = bool(plan["mute_original"])
+
+    planned_clips: List[Dict[str, Any]] = []
+    source_video_items: List[Dict[str, Any]] = []
+
+    if clean_photo_ids:
+        converted = await memoir_videos_from_photos(
+            {"photo_ids": clean_photo_ids, "duration": photo_duration, "motion": True, "hidden": True}
+        )
+        for v in converted.get("added", []):
+            dur = float(v.get("duration") or photo_duration)
+            source_video_items.append(v)
+            planned_clips.append({
+                "video_id": int(v["id"]),
+                "start": 0.0,
+                "end": dur,
+                "effect": effect,
+                "mute": True,
+                "video": v,
+            })
+
+    for vid in clean_video_ids:
+        v = video_by_id.get(vid)
+        if not v:
+            continue
+        dur = float(v.get("duration") or 0)
+        if dur <= 0:
+            dur = _video_duration_seconds(VIDEOS_DIR / Path(str(v.get("stored", ""))).name) or 4.0
+        end_t = min(dur, 8.0) if len(clean_video_ids) > 1 or clean_photo_ids else min(dur, 18.0)
+        if end_t <= 0.2:
+            end_t = max(dur, 1.0)
+        source_video_items.append(v)
+        planned_clips.append({
+            "video_id": vid,
+            "start": 0.0,
+            "end": end_t,
+            "effect": effect,
+            "mute": mute_original,
+            "video": v,
+        })
+
+    if not planned_clips:
+        raise HTTPException(status_code=400, detail="未能生成有效时间轴片段")
+
+    overlays: List[Dict[str, Any]] = []
+    cursor = 0.0
+    clip_ranges: List[tuple[float, float]] = []
+    for c in planned_clips:
+        seg_len = float(c["end"]) - float(c["start"])
+        clip_ranges.append((cursor, cursor + seg_len))
+        cursor += seg_len
+
+    opening = str(plan.get("opening_title") or "").strip()
+    if opening and cursor > 0.5:
+        overlays.append({
+            "type": "text",
+            "text": opening,
+            "start": 0.15,
+            "end": min(cursor, 2.8),
+            "x": 0.5,
+            "y": 0.48,
+            "style": "highlight",
+        })
+
+    for cap in plan.get("captions") or []:
+        if not isinstance(cap, dict):
+            continue
+        txt = str(cap.get("text") or "").strip()[:18]
+        if not txt:
+            continue
+        try:
+            idx = int(cap.get("index", 0))
+        except Exception:
+            continue
+        if 0 <= idx < len(clip_ranges):
+            s_t, e_t = clip_ranges[idx]
+            if e_t - s_t >= 0.8:
+                overlays.append({
+                    "type": "text",
+                    "text": txt,
+                    "start": round(s_t + 0.2, 2),
+                    "end": round(max(s_t + 0.7, e_t - 0.15), 2),
+                    "x": 0.5,
+                    "y": 0.84,
+                    "style": "subtitle",
+                })
+
+    clean_title = re.sub(r"[<>:/\\|?*\x00-\x1f\"'`《》]", "", str(plan.get("title") or "拾光AI成片")).strip() or "拾光AI成片"
+    render_clips = [
+        {
+            "video_id": c["video_id"],
+            "start": c["start"],
+            "end": c["end"],
+            "effect": c["effect"],
+            "mute": c["mute"],
+        }
+        for c in planned_clips
+    ]
+    rendered = await memoir_video_render_project(
+        {
+            "clips": render_clips,
+            "overlays": overlays,
+            "quality": quality,
+            "mute_original": mute_original,
+            "filename": f"{clean_title}.mp4",
+        }
+    )
+    return {
+        "video": rendered,
+        "clips": planned_clips,
+        "overlays": overlays,
+        "effect": effect,
+        "summary": str(plan.get("summary") or f"已生成《{clean_title}》"),
+        "photos": [p.model_dump() if hasattr(p, "model_dump") else p for p in picked_photos],
+    }
 
 
 @app.post("/api/ai/chat")
 async def ai_chat(request: AIChatRequest) -> AIChatResponse:
     """
     代理到 DeepSeek 的 chat/completions，用于 AI 助手对话。
-    需要环境变量 DEEPSEEK_API_KEY。
+    支持：图库抽图、照片视觉问答/调色、以及结合照片/视频素材的一键 AI 成片。
     """
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="DEEPSEEK_API_KEY is not set. Please set it in the environment or backend config.",
-        )
     messages = [{"role": m.role, "content": m.content} for m in request.messages]
 
     latest_user_text = ""
@@ -4157,22 +5102,50 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
         if (m.role or "").lower() == "user":
             latest_user_text = m.content or ""
             break
-    if request.photo_ids:
-        photo_ids = list(dict.fromkeys(int(pid) for pid in request.photo_ids if int(pid) > 0))
-        if re.search(r"剪辑|剪成|视频|混剪|自动剪", latest_user_text):
-            try:
-                source = await memoir_videos_from_photos({"photo_ids": photo_ids, "duration": 3})
-                videos = source.get("added", [])
-                rendered = await memoir_video_render_project({"clips": [
-                    {"video_id": int(v["id"]), "start": 0, "end": float(v.get("duration", 3))}
-                    for v in videos
-                ]})
-                return AIChatResponse(content=f"拾光已按你的要求把 {len(photo_ids)} 张照片剪成视频，并保存到图库：{rendered['filename']}。你还可以继续告诉我想调整的风格或时长。")
-            except HTTPException:
-                raise
-            except Exception as exc:
-                logger.exception("Auto edit failed")
-                raise HTTPException(status_code=502, detail=f"自动剪辑失败：{exc}") from exc
+
+    photo_ids = list(dict.fromkeys(int(pid) for pid in (request.photo_ids or []) if int(pid) > 0))
+    video_ids = list(dict.fromkeys(int(vid) for vid in (request.video_ids or []) if int(vid) > 0))
+    personality = (request.personality or "gentle").strip().lower()
+    profile = _get_personality_profile(personality)
+
+    # 1) AI one-click video generation (with attached materials OR auto-extracting from gallery)
+    if _looks_like_auto_video(latest_user_text):
+        try:
+            requested_count = _extract_requested_count(latest_user_text, default=6)
+            result = await _ai_plan_and_render_video(
+                prompt=latest_user_text,
+                photo_ids=photo_ids,
+                video_ids=video_ids,
+                auto_pick_photos=(not photo_ids and not video_ids),
+                max_photos=requested_count,
+                quality="1080p",
+                personality=personality,
+            )
+            rendered = result["video"]
+            used_photos = [
+                SmartSearchPhoto(**p) if isinstance(p, dict) else p
+                for p in (result.get("photos") or [])
+            ]
+            summary = _clean_ai_plain_text(result.get("summary") or f"已按要求生成视频：{rendered['filename']}")
+            return AIChatResponse(
+                content=f"{summary}\n成片已保存到图库《{rendered['filename']}》，点击下方卡片即可播放预览。",
+                photos=used_photos or None,
+                video=rendered,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("Auto edit failed")
+            raise HTTPException(status_code=502, detail=f"AI 一键成片失败：{exc}") from exc
+
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="DEEPSEEK_API_KEY is not set. Please set it in the environment or backend config.",
+        )
+
+    # 2) Attached photos: filter effects or visual Q&A
+    if photo_ids:
         effect_match = next((
             (key, label) for pattern, key, label in [
                 (r"黑白|灰度", "black_white", "黑白"),
@@ -4191,19 +5164,32 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
                 content=f"已为你生成 {len(photos)} 张{label}效果照片，并保存到图库。原照片保持不变。",
                 photos=photos,
             )
-        docs = await asyncio.to_thread(get_enhanced_docs, photo_ids)
+        docs = await asyncio.to_thread(get_enhanced_docs, photo_ids) if mongodb_available() else {}
         descriptions = []
         for pid in photo_ids:
-            doc = docs.get(str(pid), {}) if isinstance(docs, dict) else {}
+            doc = (docs.get(str(pid), {}) if isinstance(docs, dict) else {}) or (_resolve_photo_doc(pid) or {})
             description = await _ensure_photo_description(pid, doc, api_key)
             descriptions.append(f"照片 {pid}: {description}")
-        messages.insert(0, {"role": "system", "content": "你是拾光照片创作助手。结合用户上传照片的视觉描述回答；用户要求做可实现的效果时给出明确建议，不声称已经修改图片。照片事实：" + "\n".join(descriptions)})
-    if not request.photo_ids and _looks_like_photo_search(latest_user_text):
+        messages.insert(
+            0,
+            {
+                "role": "system",
+                "content": (
+                    f"你是拾光照片创作助手。{profile['chat']} {_NO_MARKDOWN_RULE} "
+                    "结合用户上传照片的视觉描述回答或生成文案；用户要求做可实现的效果时给出明确建议，不声称已经修改图片。照片事实："
+                    + "\n".join(descriptions)
+                ),
+            },
+        )
+
+    # 3) Gallery photo extraction / search
+    if not photo_ids and not video_ids and _looks_like_photo_search(latest_user_text):
         try:
+            top_k = _extract_requested_count(latest_user_text, default=8)
             photos = await _ai_smart_search_photos(
                 user_query=latest_user_text,
                 api_key=api_key,
-                top_k=8,
+                top_k=top_k,
             )
         except HTTPException:
             raise
@@ -4214,23 +5200,27 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
         if photos:
             brief_lines: List[str] = []
             for p in photos:
-                d = (p.description or "").strip()
-                if d and len(d) > 60:
-                    d = d[:60] + "…"
-                brief_lines.append(f"- #{p.id} {d}".rstrip())
-            brief = "我找到了这些可能匹配的照片：\n" + "\n".join(brief_lines)
+                d = _clean_ai_plain_text((p.description or "").strip())
+                if d and len(d) > 48:
+                    d = d[:48] + "…"
+                brief_lines.append(f"照片#{p.id} {d}".rstrip())
+            brief = f"已从图库为你抽取 {len(photos)} 张匹配的照片：\n" + "\n".join(brief_lines)
             return AIChatResponse(content=brief, photos=photos)
         return AIChatResponse(
-            content="我在当前图库的描述信息里没有找到明确匹配的照片。你可以再补充一些特征（时间/地点/人物/动作/颜色等）我再帮你找。",
+            content="我在当前图库里没有找到明确匹配的照片，你可以换个关键词再试试。",
             photos=[],
         )
 
     if request.person_context:
         system_content = (
-            f"你是拾光照片创作助手。当前用户正在询问关于「{request.person_context}」这位人物的照片或相关需求，请结合照片整理、人脸识别等场景友好回答。"
+            f"你是拾光照片创作助手。{profile['chat']} {_NO_MARKDOWN_RULE} "
+            f"当前用户正在询问关于「{request.person_context}」这位人物的照片或相关需求，请结合照片整理、人脸识别等场景友好回答。"
         )
     else:
-        system_content = "你是拾光照片创作助手，可以帮用户找照片、生成描述、给出整理建议。请简洁友好地回答。"
+        system_content = (
+            f"你是拾光照片创作助手，可以帮用户从图库抽取照片、写照片/视频文案、回答问题，或将素材一键剪辑成视频。"
+            f"{profile['chat']} {profile['caption']} {_NO_MARKDOWN_RULE}"
+        )
     photo_context = "\n".join(
         str(message.get("content", ""))
         for message in messages
@@ -4245,7 +5235,7 @@ async def ai_chat(request: AIChatRequest) -> AIChatResponse:
         content = await asyncio.to_thread(_call_deepseek_chat, messages, api_key)
     except HTTPException:
         raise
-    return AIChatResponse(content=content)
+    return AIChatResponse(content=_clean_ai_plain_text(content))
 
 
 @app.post("/api/ai/generate-story")
@@ -4254,6 +5244,7 @@ async def generate_story(
     time_context: str = Form(default="", description="发生时间等时间语境"),
     existing_text: str = Form(default="", description="已有草稿，用于润色或续写"),
     existing_image_ids: str = Form(default="", description="已有照片的 ID 列表，逗号分隔"),
+    personality: str = Form(default="gentle", description="助手性格"),
     files: List[UploadFile] = File(default=[], description="多张图片，用于视觉描述"),
 ):
     """
@@ -4401,12 +5392,16 @@ async def generate_story(
         logger.info(f"[DEBUG] Vision 解析结果: {vision_context}")
 
         # Step 2: 语境融合与风格化写作 (Text Generation)
+        profile = _get_personality_profile(personality)
         user_message = f"""【发生时间】: {time_context or '未提供'}
 【照片细节】: {vision_context or '无'}
 【当前已有草稿】: {existing_text or '无'}
 【用户指令】: {user_prompt}"""
         messages = [
-            {"role": "system", "content": STORY_SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": f"{STORY_SYSTEM_PROMPT}\n当前助手性格「{profile['label']}」的写作要求：{profile['story']} {_NO_MARKDOWN_RULE}",
+            },
             {"role": "user", "content": user_message},
         ]
         try:
@@ -4421,7 +5416,7 @@ async def generate_story(
             logger.error(f"generate_story crashed during chat: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="生成故事失败（详见后端日志）")
 
-        return {"generated_text": (content or "").strip()}
+        return {"generated_text": _clean_ai_plain_text(content or "")}
     except HTTPException as he:
         logger.error(
             f"generate_story HTTPException: status={he.status_code} detail={he.detail}",
@@ -5011,6 +6006,7 @@ async def memoir_book_captions(payload: dict = Body(...)):
     voice = str(payload.get("voice", "纪实白描"))
     title = str(payload.get("title", ""))
     context = str(payload.get("context", ""))
+    profile = _get_personality_profile(str(payload.get("personality") or "gentle"))
     try:
         docs = await asyncio.to_thread(get_enhanced_docs, ids)
         facts: List[str] = []
@@ -5023,7 +6019,8 @@ async def memoir_book_captions(payload: dict = Body(...)):
                 "role": "system",
                 "content": (
                     "你为家庭回忆书写简短、自然、有画面感的中文照片配文。"
-                    "严格根据每张照片的视觉描述写作，不编造人物身份、地点或未提供的事件。"
+                    f"当前助手性格「{profile['label']}」：{profile['caption']}"
+                    "严格根据每张照片的视觉描述写作，不编造人物身份、地点或未提供的事件。禁止输出星号或Markdown符号。"
                     "必须输出 JSON 对象，格式为 {\"captions\":[\"配文1\",\"配文2\"]}；"
                     "数组长度必须与照片数量一致，每条不超过40个汉字。"
                 ),
@@ -5047,7 +6044,7 @@ async def memoir_book_captions(payload: dict = Body(...)):
         values = parsed.get("captions") if isinstance(parsed, dict) else None
         if not isinstance(values, list):
             raise HTTPException(status_code=502, detail="AI 返回的配文格式不正确，请重试。")
-        captions = [str(value).strip() for value in values[:len(ids)]]
+        captions = [_clean_ai_plain_text(str(value).strip()) for value in values[:len(ids)]]
         if len(captions) != len(ids) or any(not caption for caption in captions):
             raise HTTPException(status_code=502, detail="AI 没有为所有照片生成配文，请重试。")
         return {"captions": captions}
@@ -5057,14 +6054,30 @@ async def memoir_book_captions(payload: dict = Body(...)):
         logger.exception("DeepSeek book-caption generation failed")
         raise HTTPException(status_code=502, detail=f"DeepSeek 配文失败：{exc}") from exc
 
+def _load_videos_manifest() -> List[Dict[str, Any]]:
+    try:
+        data = json.loads((APP_DATA_DIR / "videos.json").read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [row for row in data if isinstance(row, dict)]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_videos_manifest(rows: List[Dict[str, Any]]) -> None:
+    videos_file = APP_DATA_DIR / "videos.json"
+    temp_file = videos_file.with_suffix(".json.tmp")
+    temp_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    temp_file.replace(videos_file)
+
+
 @app.get("/api/videos")
 async def memoir_videos_list():
-    try: return json.loads((APP_DATA_DIR / "videos.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError): return []
+    return [row for row in _load_videos_manifest() if not row.get("hidden")]
 
 @app.delete("/api/videos/{video_id}")
 async def memoir_video_delete(video_id: int):
-    rows = await memoir_videos_list()
+    rows = _load_videos_manifest()
     item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
     if not item:
         raise HTTPException(status_code=404, detail="视频素材不存在")
@@ -5075,15 +6088,12 @@ async def memoir_video_delete(video_id: int):
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"视频文件删除失败：{exc}") from exc
     kept = [row for row in rows if int(row.get("id", 0)) != video_id]
-    videos_file = APP_DATA_DIR / "videos.json"
-    temp_file = videos_file.with_suffix(".json.tmp")
-    temp_file.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
-    temp_file.replace(videos_file)
+    _save_videos_manifest(kept)
     return {"status": "ok", "deleted_id": video_id, "filename": item.get("filename", "")}
 
 @app.get("/api/videos/{video_id}/frames")
 async def memoir_video_frames(video_id:int,count:int=Query(9,ge=2,le=20)):
-    rows=await memoir_videos_list(); item=next((x for x in rows if int(x["id"])==video_id),None)
+    rows=_load_videos_manifest(); item=next((x for x in rows if int(x["id"])==video_id),None)
     if not item: raise HTTPException(status_code=404,detail="Video not found")
     src=VIDEOS_DIR/Path(item["stored"]).name; shots=[]
     duration=max(float(item.get("duration",10)),0.1)
@@ -5112,7 +6122,7 @@ async def memoir_video_ai_rename(video_id: int):
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
         raise HTTPException(status_code=503, detail="请在后端环境设置 DEEPSEEK_API_KEY")
-    rows = await memoir_videos_list()
+    rows = _load_videos_manifest()
     item = next((row for row in rows if int(row.get("id", 0)) == video_id), None)
     if not item:
         raise HTTPException(status_code=404, detail="视频素材不存在")
@@ -5190,15 +6200,12 @@ async def memoir_video_ai_rename(video_id: int):
     if not cleaned:
         raise HTTPException(status_code=502, detail="AI 没有生成有效的视频名称")
     item["filename"] = f"{cleaned}{suffix}"
-    videos_file = APP_DATA_DIR / "videos.json"
-    temp_file = videos_file.with_suffix(".json.tmp")
-    temp_file.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-    temp_file.replace(videos_file)
+    _save_videos_manifest(rows)
     return {"id": video_id, "previous_filename": previous_name, "filename": item["filename"]}
 
 @app.post("/api/videos/{video_id}/cover")
 async def memoir_video_cover(video_id:int,payload:dict=Body(...)):
-    rows=await memoir_videos_list();item=next((x for x in rows if int(x["id"])==video_id),None)
+    rows=_load_videos_manifest();item=next((x for x in rows if int(x["id"])==video_id),None)
     if not item: raise HTTPException(status_code=404,detail="Video not found")
     name=f"{uuid.uuid4().hex}.jpg";dst=APP_DATA_DIR/name;src=VIDEOS_DIR/Path(item["stored"]).name
     try:
@@ -5223,7 +6230,7 @@ async def memoir_cover_file(name:str):
 
 @app.post("/api/videos/batch")
 async def memoir_videos_upload(files: List[UploadFile] = File(...)):
-    rows = await memoir_videos_list(); added = []
+    rows = _load_videos_manifest(); added = []
     for f in files:
         data = await f.read()
         if not data: continue
@@ -5237,7 +6244,7 @@ async def memoir_videos_upload(files: List[UploadFile] = File(...)):
         duration = _video_duration_seconds(target)
         item = {"id": vid, "filename": f.filename or name, "stored": name, "url": f"/api/videos/{vid}/file", "duration": duration, "width": 0, "height": 0}
         rows.append(item); added.append(item)
-    (APP_DATA_DIR / "videos.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    _save_videos_manifest(rows)
     return {"added": added, "duplicates": []}
 
 @app.post("/api/videos/from-photos")
@@ -5245,11 +6252,13 @@ async def memoir_videos_from_photos(payload: dict = Body(...)):
     photo_ids = list(dict.fromkeys(int(x) for x in payload.get("photo_ids", []) if str(x).isdigit()))
     if not photo_ids: raise HTTPException(status_code=400, detail="请至少选择一张图库照片")
     duration = min(max(float(payload.get("duration", 3.0)), 1.0), 15.0)
+    use_motion = bool(payload.get("motion", False))
+    hidden = bool(payload.get("hidden", False))
     binary = _ffmpeg_executable()
     if not binary: raise HTTPException(status_code=503, detail="需要 ffmpeg 才能把照片加入视频剪辑")
-    rows = await memoir_videos_list(); added = []
+    rows = _load_videos_manifest(); added = []
     for photo_id in photo_ids:
-        doc = await asyncio.to_thread(get_image_from_mongo, photo_id)
+        doc = await asyncio.to_thread(_resolve_photo_doc, photo_id)
         if not doc or not doc.get("relative_path"):
             raise HTTPException(status_code=404, detail=f"图库照片 {photo_id} 不存在")
         image_path = _build_photo_path(str(doc["relative_path"]))
@@ -5260,14 +6269,28 @@ async def memoir_videos_from_photos(payload: dict = Body(...)):
         # temporary directory, then let the backend persist the finished file.
         with tempfile.TemporaryDirectory(prefix="memoir-photo-video-") as work_dir:
             encoded = Path(work_dir) / name
-            process=await asyncio.create_subprocess_exec(
-                binary,"-y","-loop","1","-framerate","30","-i",str(image_path),
-                "-t",str(duration),"-vf",
-                "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-                "-an","-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p",
-                "-r","30","-movflags","+faststart","-f","mp4",str(encoded),
-                stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
-            _,err=await process.communicate()
+            if use_motion:
+                frames = max(30, int(round(duration * 30)))
+                process = await asyncio.create_subprocess_exec(
+                    binary, "-y", "-i", str(image_path),
+                    "-vf",
+                    f"scale=1440:2560:force_original_aspect_ratio=decrease,pad=1440:2560:(ow-iw)/2:(oh-ih)/2,zoompan=z='min(zoom+0.001,1.08)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280:fps=30,format=yuv420p",
+                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", "-f", "mp4", str(encoded),
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                )
+                _, err = await process.communicate()
+                if process.returncode != 0 or not encoded.is_file() or encoded.stat().st_size == 0:
+                    use_motion = False
+            if not use_motion:
+                process=await asyncio.create_subprocess_exec(
+                    binary,"-y","-loop","1","-framerate","30","-i",str(image_path),
+                    "-t",str(duration),"-vf",
+                    "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                    "-an","-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p",
+                    "-r","30","-movflags","+faststart","-f","mp4",str(encoded),
+                    stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+                _,err=await process.communicate()
             if process.returncode != 0 or not encoded.is_file() or encoded.stat().st_size == 0:
                 raise HTTPException(status_code=500,detail=f"照片转视频失败：{err.decode(errors='replace')[-300:]}")
             try:
@@ -5277,8 +6300,10 @@ async def memoir_videos_from_photos(payload: dict = Body(...)):
                 raise HTTPException(status_code=500,detail=f"后端无法保存成片到图库目录：{exc}") from exc
         video_id=max([int(x.get("id",0)) for x in rows]+[0])+1
         item={"id":video_id,"filename":f"照片剪辑_{doc.get('filename') or photo_id}.mp4","stored":name,"url":f"/api/videos/{video_id}/file","duration":duration,"width":0,"height":0,"source_photo_id":photo_id}
+        if hidden:
+            item["hidden"] = True
         rows.append(item); added.append(item)
-    (APP_DATA_DIR/"videos.json").write_text(json.dumps(rows,ensure_ascii=False),encoding="utf-8")
+    _save_videos_manifest(rows)
     return {"added":added}
 
 
@@ -5347,16 +6372,25 @@ async def _memoir_apply_photo_effects(photo_ids: List[int], effect: str) -> List
 
 @app.get("/api/videos/{video_id}/file")
 async def memoir_video_file(video_id: int):
-    rows = await memoir_videos_list(); item = next((x for x in rows if int(x["id"]) == video_id), None)
+    rows = _load_videos_manifest(); item = next((x for x in rows if int(x["id"]) == video_id), None)
     if not item: raise HTTPException(status_code=404, detail="Video not found")
     path = VIDEOS_DIR / Path(item["stored"]).name
     if not path.is_file(): raise HTTPException(status_code=404, detail="Video file missing")
     import mimetypes
-    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+    ext_mime = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".avi": "video/x-msvideo",
+        ".mkv": "video/x-matroska",
+    }.get(path.suffix.lower())
+    media_type = ext_mime or mimetypes.guess_type(path.name)[0] or "video/mp4"
+    return FileResponse(path, media_type=media_type)
 
 @app.post("/api/videos/{video_id}/trim")
 async def memoir_video_trim(video_id: int, payload: dict = Body(...)):
-    rows = await memoir_videos_list(); item = next((x for x in rows if int(x["id"]) == video_id), None)
+    rows = _load_videos_manifest(); item = next((x for x in rows if int(x["id"]) == video_id), None)
     if not item: raise HTTPException(status_code=404, detail="Video not found")
     start=max(0.0,float(payload.get("start",0))); end=float(payload.get("end",0))
     if end<=start: raise HTTPException(status_code=400,detail="结束时间必须大于开始时间")
@@ -5376,11 +6410,11 @@ async def memoir_video_trim(video_id: int, payload: dict = Body(...)):
         target.unlink(missing_ok=True); raise HTTPException(status_code=500,detail=(err or b"ffmpeg error").decode(errors="replace")[-500:])
     new_id=max([int(x.get("id",0)) for x in rows]+[0])+1
     result={"id":new_id,"filename":f"剪辑_{item['filename']}","stored":name,"url":f"/api/videos/{new_id}/file","duration":end-start,"width":0,"height":0}
-    rows.append(result); (APP_DATA_DIR/"videos.json").write_text(json.dumps(rows,ensure_ascii=False),encoding="utf-8"); return result
+    rows.append(result); _save_videos_manifest(rows); return result
 
 @app.post("/api/videos/render-project")
 async def memoir_video_render_project(payload: dict = Body(...)):
-    rows = await memoir_videos_list()
+    rows = _load_videos_manifest()
     clips = payload.get("clips") or []
     if not clips:
         raise HTTPException(status_code=400, detail="时间轴为空，无法导出")
@@ -5625,12 +6659,42 @@ async def memoir_video_render_project(payload: dict = Body(...)):
         raise
 
     new_id = max([int(row.get("id", 0)) for row in rows] + [0]) + 1
-    result = {"id": new_id, "filename": "剪辑成片.mp4", "stored": output.name,
+    raw_name = str(payload.get("filename") or "").strip()
+    safe_name = re.sub(r"[<>:/\\|?*\x00-\x1f]", "", raw_name)
+    if not safe_name:
+        safe_name = "剪辑成片.mp4"
+    elif not safe_name.lower().endswith(".mp4"):
+        safe_name = f"{safe_name}.mp4"
+    result = {"id": new_id, "filename": safe_name, "stored": output.name,
               "url": f"/api/videos/{new_id}/file", "duration": total_duration,
               "width": width, "height": height}
     rows.append(result)
-    (APP_DATA_DIR / "videos.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    _save_videos_manifest(rows)
     return result
+
+
+class AIAutoVideoRequest(BaseModel):
+    prompt: str = ""
+    photo_ids: List[int] = []
+    video_ids: List[int] = []
+    auto_pick_photos: bool = True
+    max_photos: int = 8
+    quality: str = "1080p"
+    personality: Optional[str] = "gentle"
+
+
+@app.post("/api/videos/ai-auto-edit")
+async def memoir_video_ai_auto_edit(request: AIAutoVideoRequest):
+    """AI 一键成片：按要求挑选/编排照片或视频素材，规划风格、节奏与字幕并直接渲染成片。"""
+    return await _ai_plan_and_render_video(
+        prompt=request.prompt,
+        photo_ids=request.photo_ids,
+        video_ids=request.video_ids,
+        auto_pick_photos=request.auto_pick_photos,
+        max_photos=max(1, min(request.max_photos, 12)),
+        quality=request.quality or "1080p",
+        personality=request.personality or "gentle",
+    )
 
 if os.path.exists(FRONTEND_DIR):
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="static")
